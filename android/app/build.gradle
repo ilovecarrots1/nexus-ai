@@ -16,7 +16,20 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        // Постоянный debug-ключ, чтобы новые APK из CI ставились поверх старых без удаления приложения.
+        // Ключ не является секретом и подходит только для debug-сборок.
+        debug {
+            storeFile file('nexus-debug.keystore')
+            storePassword 'android'
+            keyAlias 'nexusdebug'
+            keyPassword 'android'
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
