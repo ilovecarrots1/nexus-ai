@@ -363,27 +363,43 @@ function closePopover() {
   if (anchor) anchor.classList.remove('active');
   state.popover = null;
 }
-function showPopover(el, anchor, { type = '', align = 'left' } = {}) {
-  closePopover();
-  const root = $('#popover-root');
-  root.innerHTML = '';
-  root.appendChild(el);
+function positionPopover(el, anchor, align = 'left') {
+  if (!el || !anchor || !el.isConnected) return;
   const rect = anchor.getBoundingClientRect();
   const vw = window.innerWidth, vh = window.innerHeight;
+  const gap = 8, edge = 8;
   if (vw < 600) {
     el.style.left = '10px';
     el.style.width = 'calc(100vw - 20px)';
   } else {
+    el.style.left = '0px';
     const w = el.offsetWidth || 360;
     let left = align === 'right' ? rect.right - w : rect.left;
     left = Math.max(10, Math.min(left, vw - w - 10));
     el.style.left = left + 'px';
   }
-  el.style.top = Math.max(8, rect.bottom + 8) + 'px';
-  const maxH = Math.max(220, vh - rect.bottom - 24);
-  el.style.maxHeight = maxH + 'px';
+  const spaceBelow = Math.max(0, vh - rect.bottom - gap - edge);
+  const spaceAbove = Math.max(0, rect.top - gap - edge);
+  // Если снизу места мало (например, кнопка у поля ввода), открываем поповер вверх.
+  const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+  const avail = Math.max(120, openAbove ? spaceAbove : spaceBelow);
+  el.style.maxHeight = avail + 'px';
+  if (openAbove) {
+    const h = Math.min(el.offsetHeight || avail, avail);
+    el.style.top = Math.max(edge, rect.top - gap - h) + 'px';
+  } else {
+    el.style.top = Math.max(edge, rect.bottom + gap) + 'px';
+  }
+}
+
+function showPopover(el, anchor, { type = '', align = 'left' } = {}) {
+  closePopover();
+  const root = $('#popover-root');
+  root.innerHTML = '';
+  root.appendChild(el);
+  positionPopover(el, anchor, align);
   anchor.classList.add('active');
-  state.popover = { el, anchor, type };
+  state.popover = { el, anchor, type, align };
 }
 
 /* ============================================================
@@ -1772,12 +1788,12 @@ function openTerminalFor(serverId) {
  * ============================================================ */
 const settingsState = { tab: 'providers', editing: null, form: null, formTitle: '' };
 const SETTINGS_TABS = [
-  { id: 'providers', label: 'Провайдеры и модели', icon: 'sparkles' },
-  { id: 'ssh', label: 'SSH-серверы', icon: 'server' },
-  { id: 'mcp', label: 'MCP-серверы', icon: 'plug' },
-  { id: 'plugins', label: 'Плагины', icon: 'puzzle' },
-  { id: 'prompts', label: 'Промпты', icon: 'message' },
-  { id: 'general', label: 'Общие', icon: 'sliders' },
+  { id: 'providers', label: 'Провайдеры', title: 'Провайдеры и модели', icon: 'sparkles' },
+  { id: 'ssh', label: 'SSH', title: 'SSH-серверы', icon: 'server' },
+  { id: 'mcp', label: 'MCP', title: 'MCP-серверы', icon: 'plug' },
+  { id: 'plugins', label: 'Плагины', title: 'Плагины', icon: 'puzzle' },
+  { id: 'prompts', label: 'Промпты', title: 'Промпты', icon: 'message' },
+  { id: 'general', label: 'Общие', title: 'Общие настройки', icon: 'sliders' },
 ];
 
 function openSettings(tab = 'providers') {
@@ -1834,7 +1850,7 @@ function renderSettingsModal({ keepScroll = false } = {}) {
   const counts = settingsCounts();
   const tabMeta = SETTINGS_TABS.find((t) => t.id === settingsState.tab) || SETTINGS_TABS[0];
   const isEditing = settingsState.editing !== null;
-  const title = isEditing ? settingsState.formTitle : (state.data.tokenFromEnv && settingsState.tab === 'general' ? 'Общие' : tabMeta.label);
+  const title = isEditing ? settingsState.formTitle : (state.data.tokenFromEnv && settingsState.tab === 'general' ? 'Общие' : (tabMeta.title || tabMeta.label));
   const nav = SETTINGS_TABS.map((t) => `<button class="nav-item ${settingsState.tab === t.id ? 'active' : ''}" data-action="settings-tab" data-tab="${t.id}">${icon(t.icon)}<span>${t.label}</span>${counts[t.id] !== '' ? `<span class="nav-count">${esc(String(counts[t.id] ?? ''))}</span>` : ''}</button>`).join('');
   overlay.innerHTML = `<div class="modal-card settings-modal" role="dialog" aria-modal="true">
     <div class="settings-nav">
@@ -2583,7 +2599,7 @@ function generalHtml() {
     <div class="form-actions">
       <button class="btn" data-action="client-server-apply">${icon('plug')}Переподключиться к серверу</button>
     </div>
-    <div class="panel-note" style="margin-top:18px">${icon('info')} Версия Nexus AI 1.0.0 · рабочая папка плагинов: <code>${esc(state.data.workspaceDir || '')}</code><br>APK-приложение является клиентом: сам агент, MCP-серверы, SSH и плагины работают на сервере Nexus (компьютер, VPS или Termux).</div>
+    <div class="panel-note" style="margin-top:18px">${icon('info')} Версия Nexus AI 1.0.0 · рабочая папка: <code>${esc(state.data.workspaceDir || '')}</code><br>APK-приложение является клиентом: сам агент, MCP-серверы, SSH и плагины работают на сервере Nexus (компьютер, VPS или Termux).</div>
   </div>`;
 }
 
@@ -3064,6 +3080,7 @@ function bindEvents() {
   // Размер окна
   window.addEventListener('resize', () => {
     try { if (state.term && $('#right-panel')?.classList.contains('open')) state.fit?.fit(); } catch { /* ignore */ }
+    if (state.popover?.el && state.popover?.anchor) positionPopover(state.popover.el, state.popover.anchor, state.popover.align || 'left');
     if (window.innerWidth >= 900) closeSidebar();
   });
 }
