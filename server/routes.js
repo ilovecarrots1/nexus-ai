@@ -1,4 +1,6 @@
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   getConfig, saveConfig, publicState, publicProvider, publicSsh, publicMcp,
   applySecrets, uid, KEEP, CLEAR, SECRET_MASK, WORKSPACE_DIR,
@@ -8,6 +10,8 @@ import * as providers from './providers.js';
 import * as ssh from './ssh.js';
 import { handleChat, resolveApproval, stopChat } from './chat.js';
 import { buildRegistry } from './tools.js';
+import { listOpenCodeSessions, readOpenCodeSession } from './opencode.js';
+import { unzipTo } from './unzip.js';
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -364,6 +368,67 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
   }));
 
   // ---------- Чат ----------
+  // ===== Импорт из OpenCode =====
+  r.get('/opencode/sessions', wrap(async (req, res) => {
+    const { db, sessions } = await listOpenCodeSessions();
+    res.json({ available: Boolean(db), sessions });
+  }));
+
+  r.post('/opencode/import', wrap(async (req, res) => {
+    const ids = Array.isArray(req.body?.sessionIds) ? req.body.sessionIds.slice(0, 100) : [];
+    if (!ids.length) return res.status(400).json({ error: 'Не выбраны сессии' });
+    const imported = [];
+    const errors = [];
+    for (const sid of ids) {
+      try {
+        const msgs = await readOpenCodeSession(sid);
+        if (!msgs.length) { errors.push({ id: sid, error: 'В сессии нет сообщений' }); continue; }
+        const firstUser = msgs.find((m) => m.role === 'user');
+        const conv = store.createConversation({
+          title: (firstUser ? String(firstUser.content).slice(0, 60) : 'Сессия OpenCode') || 'Сессия OpenCode',
+        });
+        conv.messages = msgs;
+        const last = msgs[msgs.length - 1];
+        if (last?.createdAt) conv.updatedAt = last.createdAt;
+        store.saveConversation(conv);
+        imported.push({ id: conv.id, title: conv.title, messageCount: msgs.length });
+      } catch (e) {
+        errors.push({ id: sid, error: e.message || String(e) });
+      }
+    }
+    res.json({ imported, errors });
+  }));
+
+  // ===== Импорт проекта из ZIP =====
+  r.post('/projects/import', wrap(async (req, res) => {
+    const nameRaw = String(req.body?.name || '').trim();
+    const b64 = String(req.body?.dataBase64 || '');
+    if (!nameRaw) return res.status(400).json({ error: 'Не передано имя архива' });
+    if (!b64) return res.status(400).json({ error: 'Не передан файл' });
+    if (!/\.zip$/i.test(nameRaw)) return res.status(400).json({ error: 'Ожидается файл .zip' });
+
+    let buf;
+    try {
+      buf = Buffer.from(b64, 'base64');
+    } catch { return res.status(400).json({ error: 'Не удалось декодировать файл' }); }
+    if (!buf || buf.length < 30) return res.status(400).json({ error: 'Файл слишком мал' });
+    if (buf.length > 100 * 1024 * 1024) return res.status(400).json({ error: 'Архив больше 100 МБ' });
+
+    const safeName = (nameRaw.replace(/\.zip$/i, '').replace(/[^a-zA-Z0-9а-яА-ЯёЁ._ -]+/g, '_').replace(/^\.+/, '').trim() || 'project').slice(0, 60);
+    const targetDir = path.join(workspaceDir, safeName);
+    if (fs.existsSync(targetDir)) {
+      return res.status(400).json({ error: `Папка «${safeName}» уже существует в workspace. Переименуйте архив.` });
+    }
+    fs.mkdirSync(targetDir, { recursive: true });
+    try {
+      const { files, rootStripped } = unzipTo(buf, targetDir);
+      res.json({ dir: safeName, rootStripped, fileCount: files.length, totalBytes: files.reduce((a, f) => a + f.size, 0), files: files.slice(0, 400) });
+    } catch (e) {
+      try { fs.rmSync(targetDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      res.status(400).json({ error: e.message || 'Не удалось распаковать архив' });
+    }
+  }));
+
   r.post('/chat', wrap(async (req, res) => {
     await handleChat(req, res, deps, req.body || {});
   }));

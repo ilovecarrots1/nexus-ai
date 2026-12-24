@@ -68,8 +68,17 @@
             <div class="prompt-file-row">
               <button class="prompt-file-btn" id="btn-prompt-file" title="Загрузить промпт из файла .md или .txt">
                 <span class="pf-ic" data-icon="file"></span>
-                <span class="pf-text">Загрузить промпт из файла</span>
+                <span class="pf-text">Промпт из файла</span>
                 <span class="pf-hint">.md / .txt</span>
+              </button>
+              <button class="prompt-file-btn" id="btn-zip-import" title="Импортировать проект из ZIP-архива в workspace">
+                <span class="pf-ic" data-icon="folder"></span>
+                <span class="pf-text">Проект из ZIP</span>
+                <span class="pf-hint">.zip</span>
+              </button>
+              <button class="prompt-file-btn" id="btn-opencode-import" title="Импортировать беседы из OpenCode на сервере">
+                <span class="pf-ic" data-icon="sparkles"></span>
+                <span class="pf-text">Из OpenCode</span>
               </button>
             </div>
           </div>
@@ -92,6 +101,7 @@
         </div>
         <input type="file" id="file-input" multiple hidden>
         <input type="file" id="prompt-file-input" accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain" hidden>
+        <input type="file" id="zip-input" accept=".zip,application/zip" hidden>
       </footer>
     </main>
 

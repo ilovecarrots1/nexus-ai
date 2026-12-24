@@ -313,6 +313,25 @@ function showServerScreen(errorMsg) {
 }
 function hideServerScreen() { $('#server-screen').classList.add('hidden'); }
 
+async function resumeAfterBackground() {
+  // Вкладка снова активна: тихо проверяем связь и подтягиваем чат, если стрим оборвался
+  try {
+    await api('/api/health');
+    updateServerPill(true);
+    const paused = state.networkPaused;
+    state.backgroundDrop = false;
+    state.networkPaused = false;
+    if (paused) {
+      if (state.current?.id) {
+        try { await reloadCurrentConversation(); } catch { /* связь ещё не восстановлена */ }
+      }
+      toast('Связь восстановлена', 'ok', 2000);
+    }
+  } catch {
+    updateServerPill(false);
+  }
+}
+
 function updateServerPill(ok) {
   const dot = $('#server-dot');
   const text = $('#server-pill-text');
@@ -1034,6 +1053,113 @@ async function loadPromptFromFile(file) {
   }
 }
 
+async function importZipProject(file) {
+  if (!file) return;
+  if (!/\.zip$/i.test(file.name)) { toast('Ожидается файл .zip', 'warn'); return; }
+  if (file.size > 100 * 1024 * 1024) { toast('Архив больше 100 МБ', 'warn'); return; }
+  setBusy($('#btn-zip-import'), true);
+  try {
+    const buf = await file.arrayBuffer();
+    let bin = '';
+    const bytes = new Uint8Array(buf);
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    const res = await api('/api/projects/import', {
+      method: 'POST',
+      body: JSON.stringify({ name: file.name, dataBase64: btoa(bin) }),
+    });
+    const mb = (res.totalBytes / 1048576).toFixed(1);
+    toast(`Проект «${res.dir}» импортирован: ${res.fileCount} файлов (${mb} МБ)`, 'ok', 5000);
+    const input = $('#input');
+    const head = res.files.slice(0, 12).map((f) => f.rel).join('\n');
+    input.value = `Проект «${res.dir}» импортирован в workspace (${res.fileCount} файлов, ${mb} МБ).\nПервые файлы:\n${head}${res.fileCount > 12 ? `\n…и ещё ${res.fileCount - 12}` : ''}\n\n`;
+    autosizeInput();
+    closeSidebar();
+    input.focus();
+  } catch (e) {
+    toast(e.message, 'err', 6000);
+  } finally {
+    setBusy($('#btn-zip-import'), false);
+  }
+}
+
+async function openOpenCodeImport() {
+  closeSidebar();
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `<div class="modal-card oc-modal">
+    <div class="modal-head"><span data-icon="sparkles"></span><h3>Импорт из OpenCode</h3>
+      <button class="icon-btn" data-action="close-modal">${icon('x')}</button></div>
+    <div class="oc-body">
+      <div class="oc-note">Беседы найдены в базе OpenCode на сервере. Импортируемые чаты появятся в боковой панели.</div>
+      <div class="oc-list" id="oc-list"><div class="oc-empty">Загрузка…</div></div>
+    </div>
+    <div class="oc-foot">
+      <button class="btn ghost" id="oc-select-all">Выбрать все</button>
+      <button class="btn primary" id="oc-import-btn" disabled>Импортировать</button>
+    </div>
+  </div>`;
+  $('#modal-root').appendChild(overlay);
+  hydrateIcons(overlay);
+  const list = overlay.querySelector('#oc-list');
+  const importBtn = overlay.querySelector('#oc-import-btn');
+  const selectAllBtn = overlay.querySelector('#oc-select-all');
+  let sessions = [];
+  const updateBtn = () => {
+    const n = list.querySelectorAll('.oc-item input:checked').length;
+    importBtn.disabled = !n;
+    importBtn.textContent = n ? `Импортировать (${n})` : 'Импортировать';
+  };
+  try {
+    const res = await api('/api/opencode/sessions');
+    sessions = res.sessions || [];
+    if (!res.available) {
+      list.innerHTML = '<div class="oc-empty">OpenCode на этом сервере не найден.</div>';
+      return;
+    }
+    if (!sessions.length) {
+      list.innerHTML = '<div class="oc-empty">В базе OpenCode нет бесед с сообщениями.</div>';
+      return;
+    }
+    list.innerHTML = sessions.map((x) => `<label class="oc-item">
+      <input type="checkbox" value="${esc(x.id)}" checked>
+      <span class="oc-info">
+        <span class="oc-title">${esc(x.title)}</span>
+        <span class="oc-meta">${esc(relTime(new Date(x.timeCreated).toISOString()))} · ${x.messageCount} сообщений${x.directory ? ' · ' + esc(x.directory) : ''}</span>
+      </span>
+    </label>`).join('');
+    list.querySelectorAll('input').forEach((c) => c.addEventListener('change', updateBtn));
+    updateBtn();
+  } catch (e) {
+    list.innerHTML = `<div class="oc-empty">${esc(e.message)}</div>`;
+  }
+  selectAllBtn.addEventListener('click', () => {
+    const boxes = [...list.querySelectorAll('input')];
+    const allChecked = boxes.length && boxes.every((b) => b.checked);
+    boxes.forEach((b) => { b.checked = !allChecked; });
+    updateBtn();
+    selectAllBtn.textContent = allChecked ? 'Выбрать все' : 'Снять все';
+  });
+  importBtn.addEventListener('click', async () => {
+    const ids = [...list.querySelectorAll('input:checked')].map((b) => b.value);
+    if (!ids.length) return;
+    setBusy(importBtn, true);
+    importBtn.disabled = true;
+    try {
+      const res = await api('/api/opencode/import', { method: 'POST', body: JSON.stringify({ sessionIds: ids }) });
+      await loadConversations();
+      renderAll();
+      if (overlay.isConnected) animateModalClose(overlay);
+      const n = (res.imported || []).length;
+      toast(res.errors?.length ? `Импортировано ${n}, ошибок: ${res.errors.length}` : `Импортировано бесед: ${n}`, res.errors?.length ? 'warn' : 'ok', 4000);
+    } catch (e) {
+      toast(e.message, 'err', 6000);
+      setBusy(importBtn, false);
+      importBtn.disabled = false;
+    }
+  });
+}
+
 function useSuggestion(idx) {
   const s = SUGGESTIONS[idx];
   if (!s) return;
@@ -1300,9 +1426,15 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
     await readSSE(res, handleChatEvent);
   } catch (e) {
     if (!(e.name === 'AbortError' || state.abortRequested)) {
-      const m = e.message === 'Failed to fetch' ? 'Нет связи с сервером' : (e.message || String(e));
-      toast('Ошибка: ' + m, 'err', 6000);
-      state.pendingError = m;
+      if (state.backgroundDrop) {
+        // Вкладка была свёрнута: Android/браузер приостанавливают сеть — это не ошибка сервера.
+        state.pendingError = null;
+        state.networkPaused = true;
+      } else {
+        const m = e.message === 'Failed to fetch' ? 'Нет связи с сервером' : (e.message || String(e));
+        toast('Ошибка: ' + m, 'err', 6000);
+        state.pendingError = m;
+      }
     }
   } finally {
     state.streaming = false;
@@ -1488,8 +1620,10 @@ async function handleFiles(fileList) {
         if (f.size > 1024 * 1024) { toast(`Файл «${f.name}» больше 1 МБ`, 'warn'); continue; }
         const content = await readAsText(f);
         state.pendingAttachments.push({ kind: 'text', name: f.name, content: content.slice(0, 120000) });
+      } else if (/\.zip$/i.test(f.name)) {
+        await importZipProject(f);
       } else {
-        toast(`Неподдерживаемый тип файла: ${f.name}. Поддерживаются изображения и текстовые файлы.`, 'warn', 5000);
+        toast(`Неподдерживаемый тип файла: ${f.name}. Поддерживаются изображения, текстовые файлы и .zip.`, 'warn', 5000);
       }
     } catch (e) { toast(`Не удалось прочитать «${f.name}»: ${e.message}`, 'err'); }
   }
@@ -3274,6 +3408,13 @@ function bindEvents() {
     if (f) await loadPromptFromFile(f);
     e.target.value = '';
   });
+  $('#btn-zip-import')?.addEventListener('click', () => $('#zip-input')?.click());
+  $('#zip-input')?.addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) await importZipProject(f);
+    e.target.value = '';
+  });
+  $('#btn-opencode-import')?.addEventListener('click', openOpenCodeImport);
   $('#conv-autoapprove')?.addEventListener('change', async (e) => {
     const conv = state.current;
     if (!conv) { e.target.checked = false; return; }
@@ -3308,6 +3449,15 @@ function bindEvents() {
       e.preventDefault();
       handleFiles(files.filter((f) => /^image\//.test(f.type)));
     }
+  });
+
+  // Свёрнутая вкладка: сеть замирает, ошибки не считаем фатальными
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      state.backgroundDrop = true;
+      return;
+    }
+    resumeAfterBackground();
   });
 
   // Клавиатура
