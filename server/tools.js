@@ -1,5 +1,6 @@
-// Единый реестр инструментов для агентного режима: SSH, MCP, плагины.
+// Единый реестр инструментов для агентного режима: SSH, MCP, плагины, агенты.
 import * as ssh from './ssh.js';
+import { uid } from './config.js';
 
 export function sanitizeToolName(raw) {
   let s = String(raw || 'tool').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
@@ -123,6 +124,88 @@ export function buildRegistry({ cfg, mcp, plugins }) {
       },
     });
   }
+
+  // ----- Агенты и саморасширение -----
+  const agents = cfg.agents || [];
+  const saveCfg = () => { try { cfg._save?.(); } catch { /* ignore */ } };
+  add({
+    name: 'agents_list',
+    title: 'Список агентов',
+    description: 'Показывает всех агентов (профили): базовых («ИИ», «Руководитель») и созданных. Используй перед назначением или созданием агента.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    requiresApproval: false,
+    source: 'agents',
+    execute: async () => agents.length
+      ? agents.map((a) => `- ${a.name} (id: ${a.id}): ${String(a.profile || '').slice(0, 300).replace(/\n/g, ' ')}`).join('\n')
+      : 'Агентов нет.',
+  });
+  add({
+    name: 'agent_create',
+    title: 'Создать агента',
+    description: 'Создаёт специализированного агента с собственным профилем (роль, стиль, правила). Используй для специализации: Кодер, Тестировщик, Аналитик и т.п. Созданный агент появится у пользователя на вкладке «Агенты».',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Короткое имя агента, например «Кодер»' },
+        profile: { type: 'string', description: 'Системный промпт агента: роль, правила, стиль работы' },
+      },
+      required: ['name', 'profile'],
+    },
+    requiresApproval: true,
+    source: 'agents',
+    execute: async (args) => {
+      const name = String(args.name || '').trim().slice(0, 80);
+      const profile = String(args.profile || '').slice(0, 8000);
+      if (!name || !profile) throw new Error('Укажите name и profile');
+      const id = 'agent_' + uid();
+      agents.push({ id, name, profile });
+      saveCfg();
+      return `Агент «${name}» создан (${id}). Он появился у пользователя на вкладке «Агенты». Назначить его текущему чату можно инструментом agent_set.`;
+    },
+  });
+  add({
+    name: 'agent_set',
+    title: 'Назначить агента чату',
+    description: 'Назначает агента текущему чату: его профиль становится системным промптом всех следующих ответов. Так ты передаёшь специализацию: например, после делегирования «Кодеру» чат отвечает в его стиле.',
+    parameters: {
+      type: 'object',
+      properties: { name: { type: 'string', description: 'Имя или id агента, например «Кодер»' } },
+      required: ['name'],
+    },
+    requiresApproval: false,
+    source: 'agents',
+    execute: async (args, ctx) => {
+      if (!ctx?.conv) return 'Нет текущего чата.';
+      const ref = String(args.name || '').trim().toLowerCase();
+      const a = agents.find((x) => x.id === ref || (x.name || '').toLowerCase() === ref);
+      if (!a) return `Агент «${args.name}» не найден. Доступны: ${agents.map((x) => x.name).join(', ') || '—'}. Список: agents_list.`;
+      ctx.conv.agentId = a.id;
+      try { ctx.saveConversation?.(ctx.conv); } catch { /* ignore */ }
+      return `Агент «${a.name}» назначен на этот чат. Все следующие ответы следуют его профилю.`;
+    },
+  });
+  add({
+    name: 'plugin_create',
+    title: 'Написать плагин для себя',
+    description: 'Создаёт JS-плагин с новыми инструментами для самого себя (файл в plugins/ на сервере, сразу активен). Формат: export default { tools: [{ name, description, parameters, requiresApproval, handler(args, ctx) }] }. handler — async-функция, возвращает строку. ctx: workspaceDir, getConfig(), log().',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Имя файла плагина латиницей, например "weather" или "code-review"' },
+        code: { type: 'string', description: 'Полный JS-код плагина (ES-модуль, export default {...})' },
+      },
+      required: ['id', 'code'],
+    },
+    requiresApproval: true,
+    source: 'plugins',
+    execute: async (args, ctx) => {
+      if (!ctx?.plugins) return 'Менеджер плагинов недоступен.';
+      const list = await ctx.plugins.create(String(args.id || ''), String(args.code || ''));
+      const p = list.find((x) => x.id === String(args.id));
+      saveCfg();
+      return `Плагин «${args.id}» создан и активен${p?.error ? `, но с ошибкой: ${p.error}` : `. Инструменты: ${(p?.tools || []).map((t) => t.name).join(', ') || 'нет'}. Новые инструменты появятся на следующем шаге.`}`;
+    },
+  });
 
   // ----- MCP -----
   let hasMcpResources = false;

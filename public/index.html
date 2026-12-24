@@ -23,12 +23,26 @@
         </div>
         <button class="icon-btn mobile-only" id="btn-sidebar-close" data-icon="x" title="Закрыть"></button>
       </div>
-      <button id="btn-new-chat" class="new-chat-btn"><span data-icon="plus"></span><span>Новый чат</span><kbd>Ctrl N</kbd></button>
-      <div class="sidebar-search">
-        <span data-icon="search"></span>
-        <input id="conv-search" type="search" placeholder="Поиск по чатам…" autocomplete="off">
+      <div class="sidebar-tabs" id="sidebar-tabs">
+        <button class="side-tab active" data-tab="home">Начало</button>
+        <button class="side-tab" data-tab="chats">Чаты</button>
       </div>
-      <div id="conv-list" class="conv-list"></div>
+      <div class="sidebar-page" id="sb-home">
+        <button id="btn-new-chat" class="new-chat-btn"><span data-icon="plus"></span><span>Новый чат</span><kbd>Ctrl N</kbd></button>
+        <div class="home-cards">
+          <button class="home-card" id="hc-terminal"><span data-icon="terminal"></span><strong>Терминал</strong><span class="home-sub">SSH и инструменты</span></button>
+          <button class="home-card" id="hc-settings"><span data-icon="settings"></span><strong>Настройки</strong><span class="home-sub">Провайдеры, плагины</span></button>
+          <button class="home-card" id="hc-agents"><span data-icon="bot"></span><strong>Агенты</strong><span class="home-sub">Профили и роли</span></button>
+          <button class="home-card" id="hc-theme"><span data-icon="moon"></span><strong>Тема</strong><span class="home-sub">Светлая / тёмная</span></button>
+        </div>
+      </div>
+      <div class="sidebar-page hidden" id="sb-chats">
+        <div class="sidebar-search">
+          <span data-icon="search"></span>
+          <input id="conv-search" type="search" placeholder="Поиск по чатам…" autocomplete="off">
+        </div>
+        <div id="conv-list" class="conv-list"></div>
+      </div>
       <div class="sidebar-foot">
         <button class="server-pill" id="server-pill" title="Состояние сервера">
           <span class="dot ok" id="server-dot"></span>

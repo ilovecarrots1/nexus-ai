@@ -55,6 +55,25 @@ function defaultConfig() {
     sshServers: [],
     mcpServers: [],
     plugins: {},
+    agents: [
+      {
+        id: 'ai',
+        name: 'ИИ',
+        profile: 'Ты — ИИ-ассистент Astral. Отвечай ясно и по делу, на языке пользователя. Используй инструменты, когда это нужно.',
+      },
+      {
+        id: 'manager',
+        name: 'Руководитель',
+        profile: 'Ты — Руководитель: главный агент, который организует всю работу.\n\n' +
+          'Твоя роль:\n' +
+          '- разбивай большие задачи на этапы и руководи их выполнением;\n' +
+          '- для каждого типа работы подбирай или СОЗДАВАЙ специализированного агента (инструмент agent_create): Кодер, Тестировщик, Аналитик, Техписатель и т.п.;\n' +
+          '- назначай подходящего агента текущему чату (инструмент agent_set), если профиль специализации повышает качество;\n' +
+          '- можешь писать плагины для самого себя (инструмент plugin_create), чтобы получить новые возможности;\n' +
+          '- отчитывайся пользователю кратко: что сделано, что дальше.\n\n' +
+          'Не делегируй словесно — создавай реальных агентов и инструменты.',
+      },
+    ],
     prompts: [
       { id: 'p-explain', title: 'Объясни просто', text: 'Объясни это простыми словами, как для новичка, с примерами.' },
       { id: 'p-review', title: 'Ревью кода', text: 'Сделай подробное ревью кода: баги, безопасность, производительность, читаемость. Предложи исправления.' },
@@ -89,6 +108,12 @@ export function loadConfig() {
   } else {
     config = defaultConfig();
     saveConfig();
+  }
+  // Сеяние базовых агентов для существующих конфигов (массив уже есть, но пустой)
+  const def = defaultConfig();
+  config.agents = Array.isArray(config.agents) ? config.agents : [];
+  for (const base of def.agents) {
+    if (!config.agents.some((a) => a.id === base.id)) config.agents.push(base);
   }
   return config;
 }
@@ -140,6 +165,7 @@ export function publicState() {
     sshServers: c.sshServers.map(publicSsh),
     mcpServers: c.mcpServers.map(publicMcp),
     plugins: c.plugins,
+    agents: c.agents || [],
     prompts: c.prompts,
     workspaceDir: WORKSPACE_DIR,
     pluginsDir: PLUGINS_DIR,

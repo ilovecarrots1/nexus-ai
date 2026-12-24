@@ -39,6 +39,7 @@ export function createConversation(data = {}) {
     model: data.model || null,
     systemPrompt: data.systemPrompt ?? '',
     autoApprove: data.autoApprove ?? null,
+    agentId: data.agentId ?? null,
     temperature: data.temperature ?? null,
     maxTokens: data.maxTokens ?? null,
     messages: [],
@@ -71,7 +72,7 @@ export function deleteConversation(id) {
 export function updateConversation(id, patch) {
   const conv = getConversation(id);
   if (!conv) return null;
-  const allowed = ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'messages', 'usage'];
+  const allowed = ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'agentId', 'messages', 'usage'];
   for (const k of allowed) if (patch[k] !== undefined) conv[k] = patch[k];
   return saveConversation(conv);
 }

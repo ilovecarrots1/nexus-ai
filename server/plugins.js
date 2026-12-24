@@ -103,6 +103,34 @@ export class PluginManager {
     return this.list();
   }
 
+  /** Создаёт новый плагин из кода (для ИИ и редактора в UI). Имя файла — только латиница/цифры/-/_ . */
+  async create(id, code) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(id || ''))) throw new Error('Имя плагина: латиница, цифры, - и _ (до 64 символов)');
+    if (String(code || '').length > 512000) throw new Error('Код плагина слишком большой');
+    const full = path.join(this.dir, `${id}.js`);
+    if (path.dirname(path.resolve(full)) !== path.resolve(this.dir)) throw new Error('Некорректный путь плагина');
+    await fs.promises.writeFile(full, String(code), 'utf8');
+    await this.loadFile(`${id}.js`);
+    const err = this.errors.get(id);
+    if (err) {
+      await fs.promises.unlink(full).catch(() => {});
+      await this.loadAll();
+      throw new Error(`Плагин не загрузился: ${String(err).slice(0, 400)}`);
+    }
+    const cfg = this.getConfig();
+    cfg.plugins = cfg.plugins || {};
+    cfg.plugins[id] = { ...(cfg.plugins[id] || {}), enabled: true };
+    return this.list();
+  }
+
+  /** Читает код плагина с диска (для редактора). */
+  async readCode(id) {
+    if (!/^[A-Za-z0-9._-]+$/.test(String(id || ''))) throw new Error('Некорректный идентификатор плагина');
+    const file = this.files().find((f) => this.idFromFile(f) === id);
+    if (!file) throw new Error('Плагин не найден');
+    return fs.promises.readFile(path.join(this.dir, file), 'utf8');
+  }
+
   /** Список для UI (без секретов и функций). */
   list() {
     const ids = new Set([...this.files().map((f) => this.idFromFile(f)), ...this.loaded.keys(), ...this.errors.keys()]);

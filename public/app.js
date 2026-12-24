@@ -10,6 +10,7 @@ const ICONS = {
   search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  bot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
@@ -390,6 +391,8 @@ function applyTheme(theme) {
   if (meta) meta.setAttribute('content', t === 'light' ? '#f5f5f6' : '#131316');
   const btn = $('#btn-theme-toggle');
   if (btn) { btn.innerHTML = icon(t === 'light' ? 'moon' : 'sun'); btn.title = t === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'; }
+  const hc = $('#hc-theme');
+  if (hc) { const ic = hc.querySelector('span[data-icon]'); if (ic) { const n = t === 'light' ? 'moon' : 'sun'; ic.dataset.icon = n; ic.innerHTML = icon(n); } }
   try { localStorage.setItem('nexus.theme', t); } catch { /* ignore */ }
 }
 function setTheme(theme, { silent = false } = {}) {
@@ -582,6 +585,50 @@ function showPopover(el, anchor, { type = '', align = 'left' } = {}) {
 }
 
 /* ============================================================
+ *  Кастомные селекты: вместо системного (уродливого на Android)
+ *  меню выбора — поповер в стиле Liquid Glass
+ * ============================================================ */
+function openCustomSelect(sel) {
+  if (sel.disabled) return;
+  const opts = [...sel.options].map((o) => ({
+    value: o.value, label: o.textContent || o.value, selected: o.selected, disabled: o.disabled,
+  }));
+  if (!opts.length) return;
+  const pop = document.createElement('div');
+  pop.className = 'popover cx-pop';
+  pop.style.minWidth = Math.max(180, sel.getBoundingClientRect().width) + 'px';
+  pop.innerHTML = opts.map((o) => `
+    <button class="cx-item ${o.selected ? 'sel' : ''} ${o.disabled ? 'dis' : ''}" data-value="${esc(o.value)}">
+      <span class="cx-label">${esc(o.label)}</span>
+      ${o.selected ? `<span class="cx-check">${icon('check')}</span>` : ''}
+    </button>`).join('');
+  pop.addEventListener('click', (e) => {
+    const b = e.target.closest('.cx-item');
+    if (!b || b.classList.contains('dis')) return;
+    if (sel.value !== b.dataset.value) {
+      sel.value = b.dataset.value;
+      sel.dispatchEvent(new Event('input', { bubbles: true }));
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    closePopover();
+  });
+  showPopover(pop, sel, { type: 'cx-select', align: 'left' });
+}
+// Перехватываем открытие нативных селектов на этапе захвата, до системного UI
+document.addEventListener('mousedown', (e) => {
+  const sel = e.target?.closest?.('select');
+  if (!sel) return;
+  e.preventDefault(); e.stopPropagation();
+  openCustomSelect(sel);
+}, true);
+document.addEventListener('touchstart', (e) => {
+  const sel = e.target?.closest?.('select');
+  if (!sel) return;
+  e.preventDefault(); e.stopPropagation();
+  openCustomSelect(sel);
+}, true);
+
+/* ============================================================
  *  Отрисовка сообщений
  * ============================================================ */
 const TOOL_STATUS = {
@@ -667,7 +714,7 @@ function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, l
   const reasoningOpen = streaming && hasReasoning;
   let h = `<div class="msg assistant ${msg.error ? 'error' : ''} ${draft ? 'draft' : ''}" data-id="${esc(msg.id || '')}">`;
   h += `<div class="avatar">${icon('logo')}</div><div class="msg-body">`;
-  h += `<div class="msg-head"><strong>Astral</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
+  h += `<div class="msg-head"><strong>${esc(msg.agent || 'ИИ')}</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
   if (msg.aborted) h += '<span class="badge amber">остановлено</span>';
   if (live && tools.some((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending')) h += '<span class="badge accent">агент</span>';
   h += '</div>';
@@ -1090,6 +1137,7 @@ async function openConversation(id) {
     }
     renderAll();
     renderConvList();
+    setSidebarTab('chats');
     state.stickBottom = true;
     requestAnimationFrame(() => scrollToBottom(true));
   } catch (e) {
@@ -1110,6 +1158,7 @@ async function newChat() {
     state.conversations.unshift({ id: conversation.id, title: conversation.title, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt, model: conversation.model, pinned: false, messageCount: 0, preview: '' });
     renderAll();
     renderConvList();
+    setSidebarTab('chats');
     $('#input')?.focus();
   } catch (e) {
     toast('Не удалось создать чат: ' + e.message, 'err');
@@ -1908,6 +1957,11 @@ function toggleConvPopover() {
       <label class="field"><span>Температура</span><input id="cs-temp" type="number" min="0" max="2" step="0.1" value="${conv.temperature ?? ''}" placeholder="${esc(s.temperature ?? 0.7)}"></label>
       <label class="field"><span>Макс. токенов ответа</span><input id="cs-maxtokens" type="number" min="256" step="256" value="${conv.maxTokens ?? ''}" placeholder="${esc(s.maxTokens ?? 4096)}"></label>
     </div>
+    <div class="form-section-title">Агент</div>
+    <label class="field"><span>Профиль поведения чата</span><select id="cs-agent">
+      <option value="">По умолчанию (системный промпт чата)</option>
+      ${(state.data?.agents || []).map((a) => `<option value="${esc(a.id)}" ${conv.agentId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+    </select></label>
     <label class="checkbox-row"><input type="checkbox" id="cs-autoapprove" ${auto ? 'checked' : ''}> Авто-подтверждение инструментов</label>
     <div class="form-section-title">Автономная работа</div>
     <div class="field-row">
@@ -1935,6 +1989,7 @@ async function saveConvSettings() {
   const patch = {
     systemPrompt: $('#cs-system')?.value ?? '',
     autoApprove: Boolean($('#cs-autoapprove')?.checked),
+    agentId: $('#cs-agent')?.value || null,
   };
   const t = $('#cs-temp')?.value.trim();
   const mt = $('#cs-maxtokens')?.value.trim();
@@ -2061,6 +2116,23 @@ function openSidebar() {
 function closeSidebar() {
   $('#sidebar').classList.remove('open');
   $('#sidebar-backdrop').classList.add('hidden');
+}
+
+/* Вкладки сайдбара MD3: «Начало» и «Чаты» */
+function setSidebarTab(tab) {
+  state.sidebarTab = tab === 'chats' ? 'chats' : 'home';
+  try { localStorage.setItem('nexus.sbTab', state.sidebarTab); } catch { /* ignore */ }
+  document.querySelectorAll('.sidebar-tabs .side-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.sidebarTab));
+  $('#sb-home')?.classList.toggle('hidden', state.sidebarTab !== 'home');
+  $('#sb-chats')?.classList.toggle('hidden', state.sidebarTab !== 'chats');
+}
+function initSidebarTabs() {
+  document.querySelectorAll('.sidebar-tabs .side-tab').forEach((b) => b.addEventListener('click', () => setSidebarTab(b.dataset.tab)));
+  setSidebarTab(localStorage.getItem('nexus.sbTab') || 'home');
+  $('#hc-terminal')?.addEventListener('click', () => { const p = $('#right-panel'); if (!p.classList.contains('open')) p.classList.add('open'); });
+  $('#hc-settings')?.addEventListener('click', () => openSettings('providers'));
+  $('#hc-agents')?.addEventListener('click', () => openSettings('agents'));
+  $('#hc-theme')?.addEventListener('click', toggleTheme);
 }
 
 async function copyText(text, okMsg = 'Скопировано') {
@@ -2358,6 +2430,7 @@ const SETTINGS_TABS = [
   { id: 'mcp', label: 'MCP', title: 'MCP-серверы', icon: 'plug' },
   { id: 'plugins', label: 'Плагины', title: 'Плагины', icon: 'puzzle' },
   { id: 'prompts', label: 'Промпты', title: 'Промпты', icon: 'message' },
+  { id: 'agents', label: 'Агенты', title: 'Агенты', icon: 'bot' },
   { id: 'general', label: 'Общие', title: 'Общие настройки', icon: 'sliders' },
 ];
 
@@ -2444,6 +2517,7 @@ function renderSettingsBody() {
     case 'mcp': return settingsState.editing !== null ? mcpFormHtml() : mcpListHtml();
     case 'plugins': return pluginsHtml();
     case 'prompts': return settingsState.editing !== null ? promptFormHtml() : promptsHtml();
+    case 'agents': return settingsState.editing !== null ? agentFormHtml() : agentsListHtml();
     case 'general': return generalHtml();
     default: return '';
   }
@@ -3081,6 +3155,69 @@ function startPromptForm(p) {
   settingsState.form = p ? { id: p.id, title: p.title || '', text: p.text || '' } : { id: null, title: '', text: '' };
   renderSettingsModal();
 }
+
+/* ============================================================
+ *  Агенты: профили поведения с собственным системным промптом
+ * ============================================================ */
+function agentsListHtml() {
+  const list = state.data.agents || [];
+  let html = '<p class="settings-desc">Агент — профиль поведения со своим системным промптом. Назначьте агента чату в настройках чата (иконка ползунков в тапбаре). ИИ тоже умеет работать с агентами: создавать специализированных (Кодер, Тестировщик…) и назначать их чату прямо во время работы. Базовых агентов удалить нельзя.</p>';
+  html += list.map((a) => itemCard({
+    title: esc(a.name || 'Агент'),
+    sub: esc(String(a.profile || '').slice(0, 260)) + (String(a.profile || '').length > 260 ? '…' : ''),
+    actions: `<button class="btn sm" data-action="edit-agent" data-id="${esc(a.id)}">${icon('edit')}Изменить</button>` +
+      (!['ai', 'manager'].includes(a.id) ? `<button class="btn sm danger" data-action="del-agent" data-id="${esc(a.id)}" title="Удалить">${icon('trash')}</button>` : ''),
+  })).join('');
+  if (!list.length) html += '<div class="list-empty">Агентов пока нет.</div>';
+  html += `<button class="btn primary" data-action="add-agent">${icon('plus')}Создать агента</button>`;
+  return html;
+}
+function startAgentForm(a) {
+  settingsState.tab = 'agents';
+  settingsState.editing = a ? a.id : 'new';
+  settingsState.formTitle = a ? 'Редактирование агента' : 'Новый агент';
+  settingsState.form = a ? { id: a.id, name: a.name || '', profile: a.profile || '' } : { id: null, name: '', profile: '' };
+  renderSettingsModal();
+}
+function agentFormHtml() {
+  const f = settingsState.form;
+  return `<div class="settings-form">
+    <label class="field"><span>Имя агента</span><input id="af-name" value="${esc(f.name)}" placeholder="Например, Кодер"></label>
+    <label class="field"><span>Профиль (системный промпт)</span><textarea id="af-profile" rows="9" placeholder="Роль, правила, стиль работы…">${esc(f.profile)}</textarea></label>
+    <div class="form-actions">
+      <button class="btn ghost" data-action="settings-back">Отмена</button>
+      <button class="btn primary" data-action="save-agent">Сохранить</button>
+    </div>
+  </div>`;
+}
+async function saveAgentForm() {
+  const f = settingsState.form;
+  if (!f) return;
+  const name = ($('#af-name')?.value || '').trim();
+  const profile = $('#af-profile')?.value || '';
+  if (!name) { showSettingsError('Укажите имя агента'); return; }
+  if (!profile.trim()) { showSettingsError('Опишите профиль агента — что он делает и как работает'); return; }
+  try {
+    const body = JSON.stringify({ name, profile });
+    if (f.id) await api(`/api/agents/${f.id}`, { method: 'PUT', body });
+    else await api('/api/agents', { method: 'POST', body });
+    await refreshState();
+    settingsState.editing = null; settingsState.form = null;
+    renderSettingsModal({ keepScroll: true });
+    toast('Агент сохранён', 'ok', 1800);
+  } catch (e) { showSettingsError(e.message); }
+}
+async function deleteAgent(id) {
+  const a = (state.data.agents || []).find((x) => x.id === id);
+  if (!confirm(`Удалить агента «${a?.name || id}»?`)) return;
+  try {
+    await api(`/api/agents/${id}`, { method: 'DELETE' });
+    await refreshState();
+    if (state.current?.agentId === id) { state.current.agentId = null; renderAll(); }
+    renderSettingsModal({ keepScroll: true });
+    toast('Агент удалён', 'ok', 1600);
+  } catch (e) { showSettingsError(e.message); }
+}
 function promptFormHtml() {
   const f = settingsState.form;
   return `<div class="settings-form">
@@ -3488,6 +3625,10 @@ async function handleAction(action, el, e) {
     case 'reload-plugins': reloadPlugins(null, el); break;
     case 'del-plugin': deletePlugin(el.dataset.id); break;
     case 'add-prompt': startPromptForm(null); break;
+    case 'add-agent': startAgentForm(null); break;
+    case 'edit-agent': { const a = (state.data.agents || []).find((x) => x.id === el.dataset.id); if (a) startAgentForm(a); break; }
+    case 'del-agent': deleteAgent(el.dataset.id); break;
+    case 'save-agent': saveAgentForm(); break;
     case 'edit-prompt': { const p = state.data.prompts.find((x) => x.id === el.dataset.id); if (p) startPromptForm(p); break; }
     case 'del-prompt': deletePrompt(el.dataset.id); break;
     case 'save-prompt': savePromptForm(); break;
@@ -3542,6 +3683,7 @@ function bindEvents() {
   $('#btn-settings')?.addEventListener('click', () => openSettings(settingsState.tab || 'providers'));
   $('#btn-theme-toggle')?.addEventListener('click', toggleTheme);
   $('#work-ind')?.addEventListener('click', () => stopWorkMode());
+  initSidebarTabs();
   setInterval(() => { if (state.workUntil) updateWorkIndicator(); }, 30e3);
   $('#btn-sidebar')?.addEventListener('click', openSidebar);
   $('#btn-sidebar-close')?.addEventListener('click', closeSidebar);

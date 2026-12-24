@@ -36,6 +36,7 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
   r.get('/state', (req, res) => {
     res.json({
       ...publicState(),
+      agents: getConfig().agents || [],
       mcpStatus: mcp.allStatus(),
       pluginsList: plugins.list(),
       sshDefaults: { workspaceDir },
@@ -294,6 +295,17 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
   // ---------- Плагины ----------
   r.get('/plugins', (req, res) => res.json({ plugins: plugins.list() }));
 
+  r.post('/plugins/create', wrap(async (req, res) => {
+    const list = await plugins.create(String(req.body?.id || ''), String(req.body?.code || ''));
+    saveConfig();
+    res.json({ plugins: list });
+  }));
+
+  r.get('/plugins/:id/code', wrap(async (req, res) => {
+    const code = await plugins.readCode(req.params.id);
+    res.json({ code });
+  }));
+
   r.post('/plugins/reload', wrap(async (req, res) => {
     const list = await plugins.reload(req.body?.id);
     saveConfig();
@@ -338,6 +350,37 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     res.json({ ok: true });
   }));
 
+  // ---------- Агенты ----------
+  r.post('/agents', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const a = {
+      id: uid(),
+      name: String(req.body?.name || 'Новый агент').trim().slice(0, 80) || 'Новый агент',
+      profile: String(req.body?.profile || '').slice(0, 8000),
+    };
+    cfg.agents.push(a);
+    saveConfig();
+    res.json({ agent: a });
+  }));
+
+  r.put('/agents/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const a = cfg.agents.find((x) => x.id === req.params.id);
+    if (!a) return res.status(404).json({ error: 'Агент не найден' });
+    if (req.body?.name !== undefined) a.name = String(req.body.name).trim().slice(0, 80) || 'Агент';
+    if (req.body?.profile !== undefined) a.profile = String(req.body.profile).slice(0, 8000);
+    saveConfig();
+    res.json({ agent: a });
+  }));
+
+  r.delete('/agents/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    if (['ai', 'manager'].includes(req.params.id)) return res.status(400).json({ error: 'Базовых агентов (ИИ и Руководитель) удалить нельзя' });
+    cfg.agents = cfg.agents.filter((x) => x.id !== req.params.id);
+    saveConfig();
+    res.json({ ok: true });
+  }));
+
   // ---------- Диалоги ----------
   r.get('/conversations', (req, res) => res.json({ conversations: store.listConversations() }));
 
@@ -355,7 +398,7 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
   r.patch('/conversations/:id', wrap(async (req, res) => {
     const patch = {};
     const b = req.body || {};
-    for (const k of ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'messages', 'usage']) if (b[k] !== undefined) patch[k] = b[k];
+    for (const k of ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'agentId', 'messages', 'usage']) if (b[k] !== undefined) patch[k] = b[k];
     const conv = store.updateConversation(req.params.id, patch);
     if (!conv) return res.status(404).json({ error: 'Диалог не найден' });
     res.json({ conversation: conv });

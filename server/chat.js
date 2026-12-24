@@ -1,6 +1,6 @@
 // Оркестратор чата: потоковый стриминг, агентный цикл с инструментами и подтверждениями.
 import { getConversation, saveConversation } from './store.js';
-import { uid } from './config.js';
+import { uid, saveConfig } from './config.js';
 import { streamChat } from './providers.js';
 import { buildRegistry, toolsForLLM } from './tools.js';
 
@@ -67,13 +67,15 @@ function truncate(text, max) {
   return `${s.slice(0, max)}\n…[обрезано: показано ${max} из ${s.length} символов]`;
 }
 
-function buildSystemPrompt(conv, settings, hasTools) {
+function buildSystemPrompt(conv, settings, hasTools, cfg) {
   const parts = [];
-  const base = (conv.systemPrompt || '').trim() || (settings.defaultSystemPrompt || '').trim();
+  const agent = (cfg?.agents || []).find((a) => a.id === conv.agentId);
+  const base = (agent?.profile || '').trim() || (conv.systemPrompt || '').trim() || (settings.defaultSystemPrompt || '').trim();
   if (base) parts.push(base);
+  if (agent && (conv.systemPrompt || '').trim()) parts.push(`Дополнительно от пользователя: ${conv.systemPrompt.trim()}`);
   parts.push(`Текущая дата и время: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}.`);
   if (hasTools) {
-    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы и плагины. Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
+    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты. Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
   }
   return parts.join('\n\n');
 }
@@ -184,10 +186,11 @@ export async function handleChat(req, res, deps, body) {
     for (let step = 1; step <= maxSteps; step++) {
       if (stream.aborted) break;
 
-      // Реестр инструментов пересобираем на каждом шаге (могли подключиться новые MCP-серверы)
-      const registry = buildRegistry({ cfg: { ...cfg, _workspaceDir: deps.workspaceDir }, mcp, plugins });
+      // Реестр инструментов пересобираем на каждом шаге (могли подключиться новые MCP-серверы и плагины)
+      const registry = buildRegistry({ cfg: { ...cfg, _workspaceDir: deps.workspaceDir, _save: saveConfig }, mcp, plugins });
       const llmTools = toolsForLLM(registry.tools);
-      const system = buildSystemPrompt(conv, settings, llmTools.length > 0);
+      const system = buildSystemPrompt(conv, settings, llmTools.length > 0, cfg);
+      const convAgent = (cfg.agents || []).find((a) => a.id === conv.agentId);
 
       const assistant = {
         id: uid(),
@@ -196,6 +199,7 @@ export async function handleChat(req, res, deps, body) {
         reasoning: '',
         toolCalls: [],
         model: modelInfo,
+        agent: convAgent ? convAgent.name : 'ИИ',
         createdAt: new Date().toISOString(),
       };
       const toolAcc = new Map();
@@ -327,7 +331,7 @@ export async function handleChat(req, res, deps, body) {
           send({ type: 'tool_running', toolCallId: tc.id });
           const startedAt = Date.now();
           try {
-            output = await def.execute(parsedArgs);
+            output = await def.execute(parsedArgs, { conv, saveConversation, getConfig, plugins, mcp, workspaceDir: deps.workspaceDir });
             if (typeof output !== 'string') output = output === undefined || output === null ? '(готово)' : JSON.stringify(output, null, 2);
           } catch (e) {
             output = `Ошибка выполнения инструмента «${def.title || def.name}»: ${e?.message || e}`;
