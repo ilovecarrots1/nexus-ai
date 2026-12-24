@@ -1,6 +1,6 @@
 {
   "appId": "ru.nexus.ai",
-  "appName": "Nexus AI",
+  "appName": "Astral",
   "webDir": "public",
   "server": {
     "androidScheme": "http",

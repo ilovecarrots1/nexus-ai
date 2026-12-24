@@ -165,7 +165,7 @@ server.listen(PORT, HOST, () => {
   for (const list of Object.values(os.networkInterfaces())) {
     for (const a of list || []) if (a.family === 'IPv4' && !a.internal) addrs.push(a.address);
   }
-  console.log(`\n  Nexus AI запущен`);
+  console.log(`\n  Astral AI запущен`);
   console.log(`  Локально:   http://localhost:${PORT}`);
   for (const a of addrs) console.log(`  В сети:     http://${a}:${PORT}   (для APK и других устройств)`);
   console.log(`  Данные:     ${DATA_DIR}`);

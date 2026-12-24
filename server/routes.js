@@ -30,7 +30,7 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
   const deps = { getConfig, mcp, plugins, workspaceDir };
 
   r.get('/health', (req, res) => {
-    res.json({ ok: true, name: 'Nexus AI', version: '1.0.0', authRequired: Boolean(process.env.NEXUS_ACCESS_TOKEN || getConfig().settings.accessToken) });
+    res.json({ ok: true, name: 'Astral AI', version: '1.0.0', authRequired: Boolean(process.env.NEXUS_ACCESS_TOKEN || getConfig().settings.accessToken) });
   });
 
   r.get('/state', (req, res) => {

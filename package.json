@@ -1,7 +1,7 @@
 {
-  "name": "nexus-ai",
+  "name": "astral",
   "version": "1.0.0",
-  "description": "Nexus AI — универсальный AI-клиент: модели, MCP, SSH, плагины",
+  "description": "Astral — универсальный AI-клиент: модели, MCP, SSH, плагины",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",

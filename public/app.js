@@ -1,4 +1,4 @@
-// Nexus AI — клиент. Работает и в браузере (same-origin), и в APK (подключение к серверу Nexus по URL).
+// Astral AI — клиент. Работает и в браузере (same-origin), и в APK (подключение к серверу Astral по URL).
 import { marked } from '/vendor/marked.esm.js';
 
 /* ============================================================
@@ -8,6 +8,7 @@ const ICONS = {
   logo: '<path d="M5 19V5l14 14V5"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
@@ -164,7 +165,7 @@ function setServerMode(mode) {
   const hint = $('#server-screen-hint');
   if (hint) {
     hint.innerHTML = m === 'ssh'
-      ? 'Сервер запускается автоматически по SSH, если ещё не работает. Нужен SSH-доступ к машине с Nexus и установленный там Node.js.'
+      ? 'Сервер запускается автоматически по SSH, если ещё не работает. Нужен SSH-доступ к машине с Astral и установленный там Node.js.'
       : 'Запуск сервера вручную: <code>cd nexus-ai &amp;&amp; npm start</code>. Убедитесь, что телефон и сервер в одной сети.';
   }
   try { localStorage.setItem('nexus.serverMode', m); } catch { /* ignore */ }
@@ -284,7 +285,7 @@ async function api(path, { method = 'GET', body, signal, timeoutMs = 30000 } = {
   } catch (e) {
     if (timer) clearTimeout(timer);
     if (e.name === 'AbortError') throw new Error('Сервер не ответил вовремя');
-    throw new Error('Нет связи с сервером Nexus. Проверьте адрес сервера и сеть.');
+    throw new Error('Нет связи с сервером Astral. Проверьте адрес сервера и сеть.');
   }
   if (timer) clearTimeout(timer);
   const text = await res.text();
@@ -650,7 +651,7 @@ function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, l
   const reasoningOpen = streaming && hasReasoning;
   let h = `<div class="msg assistant ${msg.error ? 'error' : ''} ${draft ? 'draft' : ''}" data-id="${esc(msg.id || '')}">`;
   h += `<div class="avatar">${icon('logo')}</div><div class="msg-body">`;
-  h += `<div class="msg-head"><strong>Nexus</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
+  h += `<div class="msg-head"><strong>Astral</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
   if (msg.aborted) h += '<span class="badge amber">остановлено</span>';
   if (live && tools.some((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending')) h += '<span class="badge accent">агент</span>';
   h += '</div>';
@@ -728,8 +729,130 @@ function updateTitle() {
   const t = state.current?.title;
   const show = t && t !== 'Новый чат' ? t : '';
   const el = $('#topbar-title');
-  if (el) el.textContent = show;
-  document.title = show ? `${show} — Nexus AI` : 'Nexus AI';
+  if (el) {
+    el.textContent = show;
+    el.classList.toggle('shown', Boolean(show));
+    el.title = show ? `${show} — статистика чата (токены и инструменты)` : 'Статистика чата';
+  }
+  document.title = show ? `${show} — Astral AI` : 'Astral AI';
+  if (state.popover?.type === 'stats') renderStatsPanel();
+}
+
+/* ============================================================
+ *  Статистика чата: токены и инструменты
+ * ============================================================ */
+function convStats() {
+  const conv = state.current;
+  if (!conv) return null;
+  const msgs = conv.messages || [];
+  let prompt = 0, completion = 0, msgsUser = 0, msgsAssistant = 0;
+  let toolTotal = 0, toolErrors = 0, toolMs = 0;
+  const perMsg = [];
+  const tools = new Map();
+  let model = conv.model?.modelId || null;
+  for (const m of msgs) {
+    if (m.role === 'user') { msgsUser++; continue; }
+    if (m.role !== 'assistant') continue;
+    msgsAssistant++;
+    if (m.model?.modelId) model = m.model.modelId;
+    const p = m.usage?.promptTokens || 0;
+    const c = m.usage?.completionTokens || 0;
+    prompt += p; completion += c;
+    const tcs = m.toolCalls || [];
+    perMsg.push({ p, c, t: tcs.length });
+    for (const tc of tcs) {
+      toolTotal++;
+      const st = tc.status || (tc.isError ? 'error' : 'ok');
+      const isErr = st === 'error' || st === 'denied';
+      if (isErr) toolErrors++;
+      toolMs += tc.durationMs || 0;
+      const key = tc.name || 'Инструмент';
+      const row = tools.get(key) || { name: key, count: 0, errors: 0, ms: 0 };
+      row.count++; if (isErr) row.errors++; row.ms += tc.durationMs || 0;
+      tools.set(key, row);
+    }
+  }
+  return {
+    prompt, completion, msgsUser, msgsAssistant,
+    perMsg, toolTotal, toolErrors, toolMs,
+    tools: [...tools.values()].sort((a, b) => b.count - a.count),
+    model, title: conv.title || 'Чат',
+  };
+}
+
+const fmtMs = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} с` : `${Math.round(ms)} мс`);
+const fmtK = (n) => (n >= 10000 ? `${(n / 1000).toFixed(1)}к` : n.toLocaleString('ru-RU'));
+
+function buildStatsHtml(st) {
+  if (!st) return '<div class="stats-empty">Откройте чат, чтобы увидеть статистику</div>';
+  const total = st.prompt + st.completion;
+  const bars = st.perMsg.slice(-34);
+  const maxTok = Math.max(1, ...bars.map((x) => x.p + x.c));
+  const maxTool = Math.max(1, ...st.tools.map((x) => x.count));
+  let h = `<div class="stats-head"><span class="sh-ic">${icon('activity')}</span><span class="sh-title">${esc(st.title.slice(0, 48))}</span></div>`;
+  h += `<div class="stat-chips">
+    <div class="stat-chip tok"><div class="sc-num"><span data-count="${total}">0</span></div><div class="sc-lbl">токенов</div></div>
+    <div class="stat-chip"><div class="sc-num"><span data-count="${st.msgsUser}">0</span><em>/</em><span data-count="${st.msgsAssistant}">0</span></div><div class="sc-lbl">вопросы / ответы</div></div>
+    <div class="stat-chip tool"><div class="sc-num"><span data-count="${st.toolTotal}">0</span></div><div class="sc-lbl">вызовов${st.toolErrors ? ` · <b>${st.toolErrors} ош.</b>` : ''}</div></div>
+  </div>`;
+  h += `<div class="stats-sec"><h4>Токены по ответам · P ${fmtK(st.prompt)} / C ${fmtK(st.completion)}</h4><div class="tok-chart">`;
+  if (!bars.length) h += '<div class="stats-empty">Нет ответов</div>';
+  bars.forEach((x, i) => {
+    const tot = x.p + x.c;
+    const hgt = Math.max(4, Math.round((tot / maxTok) * 100));
+    const pPart = tot ? Math.round((x.p / tot) * 100) : 0;
+    h += `<div class="tok-bar${x.t ? ' had-tools' : ''}" style="--h:${hgt}%; animation-delay:${Math.min(i * 22, 500)}ms" title="${x.p ? `${x.p} ток. промпта + ` : ''}${x.c} ток. ответа${x.t ? ` · ${x.t} инструмент(ов)` : ''}"><i class="tb-p" style="height:${pPart}%"></i><i class="tb-c" style="height:${100 - pPart}%"></i></div>`;
+  });
+  h += `</div><div class="tok-legend"><i></i>промпт<b></b>ответ</div></div>`;
+  if (st.tools.length) {
+    h += `<div class="stats-sec"><h4>Инструменты${st.toolMs ? ` · суммарно ${fmtMs(st.toolMs)}` : ''}</h4>`;
+    st.tools.slice(0, 8).forEach((t, i) => {
+      const w = Math.round((t.count / maxTool) * 100);
+      const avg = t.count ? t.ms / t.count : 0;
+      h += `<div class="tool-stat${t.errors && t.errors >= t.count ? ' err' : ''}" style="--w:${w}%; animation-delay:${Math.min(i * 40, 320)}ms">
+        <span class="ts-name" title="${esc(t.name)}">${esc(t.name)}</span>
+        <span class="ts-bar-wrap"><i class="ts-bar"></i></span>
+        <span class="ts-meta">×${t.count}${avg ? ` · ${fmtMs(avg)}` : ''}</span>
+      </div>`;
+    });
+    h += '</div>';
+  }
+  if (st.model) h += `<div class="stats-model">${icon('sparkles')} модель: ${esc(st.model)}</div>`;
+  return h;
+}
+
+function countUp(scope) {
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  scope.querySelectorAll('[data-count]').forEach((el) => {
+    const target = Number(el.dataset.count) || 0;
+    if (!target) { el.textContent = '0'; return; }
+    if (reduced) { el.textContent = target.toLocaleString('ru-RU'); return; }
+    const t0 = performance.now(), dur = 750;
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur);
+      const eased = 1 - Math.pow(1 - k, 3);
+      el.textContent = Math.round(target * eased).toLocaleString('ru-RU');
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+function renderStatsPanel() {
+  const pop = state.popover?.type === 'stats' ? state.popover.el : null;
+  if (!pop) return;
+  pop.innerHTML = buildStatsHtml(convStats());
+  countUp(pop);
+}
+
+function openStatsPanel(anchor) {
+  if (state.popover?.type === 'stats') { closePopover(); return; } // повторный тап — закрыть
+  if (!state.current) { toast('Откройте чат — статистика появится после первого сообщения', 'warn', 3000); return; }
+  const el = document.createElement('div');
+  el.className = 'popover stats-pop';
+  el.innerHTML = buildStatsHtml(convStats());
+  showPopover(el, anchor, { type: 'stats', align: 'right' });
+  countUp(el);
 }
 
 function updateConvAutoApprove() {
@@ -1733,7 +1856,7 @@ async function exportChat() {
     if (m.role === 'user') {
       lines.push('## Пользователь', '', m.content || '', '');
     } else if (m.role === 'assistant') {
-      if (m.content) lines.push('## Nexus', '', m.content, '');
+      if (m.content) lines.push('## Astral', '', m.content, '');
       if (m.error) lines.push(`> **Ошибка:** ${m.error}`, '');
       for (const tc of m.toolCalls || []) {
         const t = (c.messages || []).find((x) => x.role === 'tool' && x.toolCallId === tc.id);
@@ -2104,7 +2227,7 @@ function termToggleConnect() {
     }
   };
   ws.onerror = () => {
-    if (state.termWs === ws) setTermStatus('Ошибка соединения с сервером Nexus', 'err');
+    if (state.termWs === ws) setTermStatus('Ошибка соединения с сервером Astral', 'err');
   };
 }
 
@@ -2195,7 +2318,7 @@ function renderSettingsModal({ keepScroll = false } = {}) {
     <div class="settings-nav">
       <div class="settings-nav-head"><span>Настройки</span></div>
       ${nav}
-      <div class="settings-nav-foot">Nexus AI 1.0.0<br>Сервер: <code>${esc(state.serverBase || location.host)}</code></div>
+      <div class="settings-nav-foot">Astral AI 1.0.0<br>Сервер: <code>${esc(state.serverBase || location.host)}</code></div>
     </div>
     <div class="settings-content">
       <div class="settings-content-head">
@@ -2233,7 +2356,7 @@ function itemCard({ title, badges = '', sub = '', extra = '', actions = '', disa
 /* ---------- Провайдеры ---------- */
 function providersListHtml() {
   const providers = state.data.providers || [];
-  let html = '<p class="settings-desc">Подключите любые модели: OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, LM Studio или любой OpenAI-совместимый API. Ключи хранятся только на вашем сервере Nexus и не передаются в браузер.</p>';
+  let html = '<p class="settings-desc">Подключите любые модели: OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, LM Studio или любой OpenAI-совместимый API. Ключи хранятся только на вашем сервере Astral и не передаются в браузер.</p>';
   if (!providers.length) html += '<div class="list-empty">Провайдеры не добавлены.</div>';
   html += providers.map((p) => {
     const typeLabel = p.type === 'anthropic' ? 'Anthropic API' : p.type === 'ollama' ? 'Ollama' : 'OpenAI-совместимый';
@@ -2406,7 +2529,7 @@ async function deleteProvider(id) {
 /* ---------- SSH-серверы ---------- */
 function sshListHtml() {
   const list = state.data.sshServers || [];
-  let html = '<p class="settings-desc">SSH-серверы дают две возможности: интерактивный терминал в браузере/APK и инструменты для ИИ (выполнение команд, чтение и запись файлов через SFTP). Данные хранятся только на сервере Nexus.</p>';
+  let html = '<p class="settings-desc">SSH-серверы дают две возможности: интерактивный терминал в браузере/APK и инструменты для ИИ (выполнение команд, чтение и запись файлов через SFTP). Данные хранятся только на сервере Astral.</p>';
   if (!list.length) html += '<div class="list-empty">SSH-серверы не добавлены.<br>Добавьте сервер — и сможете подключаться к нему терминалом или поручить работу ИИ-агенту.</div>';
   html += list.map((s) => {
     const hasKey = s.hasPrivateKey || s.privateKeyPath;
@@ -2472,7 +2595,7 @@ function sshFormHtml() {
       </div>
     </div>
     ${!isKey ? secretInputHtml(f, 'password', 'Пароль', { saved: 'Пароль сохранён — оставьте пустым, чтобы не менять', empty: 'Пароль SSH' }) : `
-      <label class="field"><span>Путь к приватному ключу на сервере Nexus <em>(необязательно)</em></span><input id="sf-privateKeyPath" class="mono" value="${esc(f.privateKeyPath)}" placeholder="/root/.ssh/id_ed25519" autocomplete="off" spellcheck="false"><span class="field-hint">Используется, если не вставлено содержимое ключа. Файл должен быть доступен серверу Nexus на чтение.</span></label>
+      <label class="field"><span>Путь к приватному ключу на сервере Astral <em>(необязательно)</em></span><input id="sf-privateKeyPath" class="mono" value="${esc(f.privateKeyPath)}" placeholder="/root/.ssh/id_ed25519" autocomplete="off" spellcheck="false"><span class="field-hint">Используется, если не вставлено содержимое ключа. Файл должен быть доступен серверу Astral на чтение.</span></label>
       ${secretInputHtml(f, 'privateKey', 'Содержимое приватного ключа <em>(необязательно, если указан путь)</em>', { saved: 'Ключ сохранён — оставьте пустым, чтобы не менять', empty: '-----BEGIN OPENSSH PRIVATE KEY-----…' }, true)}
       ${secretInputHtml(f, 'passphrase', 'Парольная фраза ключа <em>(если есть)</em>', { saved: 'Фраза сохранена — оставьте пустым, чтобы не менять', empty: 'Необязательно' })}
     `}
@@ -2665,8 +2788,8 @@ function mcpFormHtml() {
     ${isStdio ? `
       <label class="field"><span>Команда запуска</span><input id="mf-command" class="mono" value="${esc(f.command)}" placeholder="npx" autocomplete="off" spellcheck="false"></label>
       <label class="field"><span>Аргументы <em>(через пробел, кавычки поддерживаются)</em></span><input id="mf-args" class="mono" value="${esc(f.args)}" placeholder="-y @modelcontextprotocol/server-filesystem /path/to/folder" autocomplete="off" spellcheck="false"></label>
-      <label class="field"><span>Переменные окружения <em>(по одной KEY=VALUE на строку)</em></span><textarea id="mf-env" class="mono" rows="3" placeholder="GITHUB_TOKEN=ghp_…&#10;LOG_LEVEL=info" spellcheck="false" autocomplete="off">${esc(f.envText)}</textarea><span class="field-hint">Секретные значения хранятся на сервере Nexus и в браузер возвращаются в виде ••••••••. Оставьте •••••••• без изменений, чтобы не менять сохранённое значение.</span></label>
-      <label class="field"><span>Рабочий каталог процесса <em>(необязательно)</em></span><input id="mf-cwd" class="mono" value="${esc(f.cwd)}" placeholder="Пусто — каталог сервера Nexus" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Переменные окружения <em>(по одной KEY=VALUE на строку)</em></span><textarea id="mf-env" class="mono" rows="3" placeholder="GITHUB_TOKEN=ghp_…&#10;LOG_LEVEL=info" spellcheck="false" autocomplete="off">${esc(f.envText)}</textarea><span class="field-hint">Секретные значения хранятся на сервере Astral и в браузер возвращаются в виде ••••••••. Оставьте •••••••• без изменений, чтобы не менять сохранённое значение.</span></label>
+      <label class="field"><span>Рабочий каталог процесса <em>(необязательно)</em></span><input id="mf-cwd" class="mono" value="${esc(f.cwd)}" placeholder="Пусто — каталог сервера Astral" autocomplete="off" spellcheck="false"></label>
     ` : `
       <label class="field"><span>URL MCP-сервера</span><input id="mf-url" class="mono" value="${esc(f.url)}" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></label>
     `}
@@ -2683,7 +2806,7 @@ function mcpFormHtml() {
       <button class="btn primary" data-action="save-mcp">${icon('check')}Сохранить и подключить</button>
       <button class="btn ghost" data-action="settings-back">Отмена</button>
     </div>
-    <p class="field-hint" style="margin-top:10px">После сохранения Nexus сразу попробует подключиться к серверу и загрузить список его инструментов. Для stdio-серверов команда запускается на машине, где работает Nexus.</p>
+    <p class="field-hint" style="margin-top:10px">После сохранения Astral сразу попробует подключиться к серверу и загрузить список его инструментов. Для stdio-серверов команда запускается на машине, где работает Astral.</p>
   </div>`;
 }
 
@@ -2778,7 +2901,7 @@ function openMcpPreset(presetId) {
 /* ---------- Плагины ---------- */
 function pluginsHtml() {
   const list = state.data.pluginsList || [];
-  let html = `<p class="settings-desc">Плагины — это обычные JS-файлы в папке <code>${esc(state.data.pluginsDir || 'plugins')}</code> на сервере Nexus. Каждый плагин добавляет инструменты, которые модель может вызывать. Включённые плагины отмечены переключателем.</p>`;
+  let html = `<p class="settings-desc">Плагины — это обычные JS-файлы в папке <code>${esc(state.data.pluginsDir || 'plugins')}</code> на сервере Astral. Каждый плагин добавляет инструменты, которые модель может вызывать. Включённые плагины отмечены переключателем.</p>`;
   html += list.map((p) => itemCard({
     title: `${esc(p.name || p.id)}${p.version ? ` <span class="badge">v${esc(p.version)}</span>` : ''}`,
     badges: p.error ? '<span class="badge red">ошибка загрузки</span>' : (p.enabled ? '<span class="badge green">включён</span>' : '<span class="badge">выключен</span>'),
@@ -2793,7 +2916,7 @@ function pluginsHtml() {
   })).join('');
   if (!list.length) html += '<div class="list-empty">В папке плагинов пока нет файлов.<br>Скопируйте туда <code>.js</code>-файл с <code>export default { name, description, tools: [...] }</code> и нажмите «Перезагрузить».</div>';
   html += `<div class="form-actions" style="margin-top:14px"><button class="btn" data-action="reload-plugins">${icon('refresh')}Перезагрузить все плагины</button></div>
-    <p class="field-hint" style="margin-top:10px">🔒 — инструмент требует подтверждения перед выполнением (по умолчанию). Плагины выполняются на сервере Nexus с его правами — устанавливайте только доверенный код.</p>`;
+    <p class="field-hint" style="margin-top:10px">🔒 — инструмент требует подтверждения перед выполнением (по умолчанию). Плагины выполняются на сервере Astral с его правами — устанавливайте только доверенный код.</p>`;
   return html;
 }
 
@@ -2925,20 +3048,20 @@ function generalHtml() {
     <div class="form-error hidden" id="settings-error"></div>
     <div class="form-actions"><button class="btn primary" data-action="save-general">${icon('check')}Сохранить настройки</button></div>
 
-    <div class="form-section-title" style="margin-top:26px">Доступ к серверу Nexus</div>
+    <div class="form-section-title" style="margin-top:26px">Доступ к серверу Astral</div>
     <p class="settings-desc" style="margin-bottom:10px">Ключ доступа запрашивается при подключении к серверу (заголовок <code>X-Access-Token</code>). Если ключ задан, без него API и WebSocket-терминал недоступны. Храните ключ в секрете и используйте HTTPS при работе через интернет.</p>
     ${s.tokenFromEnv ? `<div class="panel-note">${icon('lock')} Ключ доступа задан переменной окружения <code>NEXUS_ACCESS_TOKEN</code> на сервере. Изменить или удалить его здесь нельзя.</div>` : `
       <div class="field-row">
         <label class="field"><span>${s.hasAccessToken ? 'Новый ключ доступа' : 'Ключ доступа'}</span><input id="gf-accessToken" type="password" placeholder="${s.hasAccessToken ? 'Ключ задан — оставьте пустым, чтобы не менять' : 'Пусто — доступ без ключа (только для доверенной локальной сети)'}" autocomplete="new-password" spellcheck="false"><span class="field-hint">${s.hasAccessToken ? `<button class="btn sm ghost" data-action="clear-access-token" style="padding:2px 6px">${icon('trash')}Убрать ключ доступа</button>` : 'После сохранения ключа это устройство продолжит работать — оно уже использует его.'}</span></label>
       </div>`}
     <div class="field-row">
-      <label class="field"><span>Адрес сервера Nexus <em>(для этого клиента)</em></span><input id="gf-serverUrl" class="mono" value="${esc(state.serverBase || location.origin)}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="field"><span>Адрес сервера Astral <em>(для этого клиента)</em></span><input id="gf-serverUrl" class="mono" value="${esc(state.serverBase || location.origin)}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
       <label class="field"><span>Ключ доступа этого клиента</span><input id="gf-clientToken" type="password" value="${esc(state.token)}" placeholder="Необязательно" autocomplete="off" spellcheck="false"></label>
     </div>
     <div class="form-actions">
       <button class="btn" data-action="client-server-apply">${icon('plug')}Переподключиться к серверу</button>
     </div>
-    <div class="panel-note" style="margin-top:18px">${icon('info')} Версия Nexus AI 1.0.0 · рабочая папка: <code>${esc(state.data.workspaceDir || '')}</code><br>APK-приложение является клиентом: сам агент, MCP-серверы, SSH и плагины работают на сервере Nexus (компьютер, VPS или Termux).</div>
+    <div class="panel-note" style="margin-top:18px">${icon('info')} Версия Astral AI 1.0.0 · рабочая папка: <code>${esc(state.data.workspaceDir || '')}</code><br>APK-приложение является клиентом: сам агент, MCP-серверы, SSH и плагины работают на сервере Astral (компьютер, VPS или Termux).</div>
   </div>`;
 }
 
@@ -3034,7 +3157,7 @@ async function reconnectFromPill() {
     }
     await refreshState();
     const where = state.serverMode === 'ssh' ? `${state.sshHost || 'SSH'} · SSH` : (state.serverBase || location.origin);
-    toast(`Сервер доступен: ${where} · Nexus ${info.version || ''}`, 'ok', 2500);
+    toast(`Сервер доступен: ${where} · Astral ${info.version || ''}`, 'ok', 2500);
   } catch (e) {
     if (e.authRequired) showServerScreen('Требуется ключ доступа');
     else { updateServerPill(false); toast('Нет связи с сервером: ' + e.message, 'err', 5000); showServerScreen(e.message); }
@@ -3190,6 +3313,7 @@ async function handleAction(action, el, e) {
     case 'conv-pin': togglePin(el.dataset.id); break;
     case 'conv-del': deleteConversation(el.dataset.id); break;
     case 'suggest': useSuggestion(Number(el.dataset.idx)); break;
+    case 'conv-stats': openStatsPanel(el); break;
     case 'remove-attachment': removeAttachment(Number(el.dataset.idx)); break;
     case 'insert-prompt': insertPrompt(Number(el.dataset.idx)); break;
     case 'manage-prompts': closePopover(); openSettings('prompts'); break;
@@ -3361,7 +3485,7 @@ function bindEvents() {
         await stopSshTunnel();
         try { localStorage.setItem('nexus.serverMode', 'url'); localStorage.setItem('nexus.serverUrl', state.serverBase); localStorage.setItem('nexus.token', state.token); } catch { /* ignore */ }
         errEl.classList.add('hidden');
-        toast('Подключено к серверу Nexus', 'ok', 2200);
+        toast('Подключено к серверу Astral', 'ok', 2200);
       }
     } catch (e) {
       errEl.textContent = e.authRequired ? 'Сервер требует ключ доступа. Проверьте ключ и попробуйте снова.' : (e.message || String(e));

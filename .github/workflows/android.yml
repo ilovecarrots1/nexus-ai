@@ -56,8 +56,8 @@ jobs:
 
       - name: Подготовить APK
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk "NexusAI-${GITHUB_RUN_NUMBER}.apk"
-          ls -lh NexusAI-*.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "Astral-${GITHUB_RUN_NUMBER}.apk"
+          ls -lh Astral-*.apk
 
       - name: Загрузить APK как артефакт
         uses: actions/upload-artifact@v4
@@ -76,7 +76,7 @@ jobs:
           TITLE="Nexus AI APK — сборка ${GITHUB_RUN_NUMBER}"
           NOTES="Автоматическая сборка APK из коммита ${GITHUB_SHA}.
 
-          📲 Скачайте файл **NexusAI-${GITHUB_RUN_NUMBER}.apk** ниже и установите на Android (разрешите установку из неизвестных источников).
+          📲 Скачайте файл **Astral-${GITHUB_RUN_NUMBER}.apk** ниже и установите на Android (разрешите установку из неизвестных источников).
 
           ⚠️ APK — это клиент. Ему нужен сервер Nexus AI: запустите его на компьютере, VPS или в Termux командой \`npm start\` и укажите адрес сервера при первом запуске приложения.
 

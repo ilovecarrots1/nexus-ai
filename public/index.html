@@ -7,7 +7,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Nexus AI</title>
+  <title>Astral</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236d7cff'/%3E%3Cstop offset='1' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 46V18l28 28V18' fill='none' stroke='white' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/styles.css">
@@ -19,7 +19,7 @@
       <div class="sidebar-head">
         <div class="brand">
           <span class="brand-logo" data-icon="logo"></span>
-          <div class="brand-text"><strong>Nexus</strong><span>AI-клиент</span></div>
+          <div class="brand-text"><strong>Astral</strong><span>AI-клиент</span></div>
         </div>
         <button class="icon-btn mobile-only" id="btn-sidebar-close" data-icon="x" title="Закрыть"></button>
       </div>
@@ -50,7 +50,7 @@
         <button id="btn-tools-chip" class="chip" title="Активные инструменты">
           <span data-icon="tool"></span><span id="tools-count">0</span>
         </button>
-        <span class="topbar-title" id="topbar-title"></span>
+        <button class="topbar-title" id="topbar-title" data-action="conv-stats" title="Статистика чата: токены и инструменты"></button>
         <div class="topbar-spacer"></div>
         <button class="icon-btn" id="btn-conv-settings" data-icon="sliders" title="Настройки чата"></button>
         <button class="icon-btn" id="btn-terminal" data-icon="terminal" title="Терминал и инструменты"></button>
@@ -137,14 +137,14 @@
   <div id="server-screen" class="hidden">
     <div class="server-card">
       <div class="empty-logo" data-icon="logo"></div>
-      <h1>Подключение к Nexus</h1>
+      <h1>Подключение к Astral</h1>
       <div class="seg server-mode-seg" id="server-mode-seg">
         <button type="button" id="server-mode-ssh" class="active" data-server-mode="ssh">Через SSH</button>
         <button type="button" id="server-mode-url" data-server-mode="url">IP : порт</button>
       </div>
 
       <div id="server-mode-ssh-pane">
-        <p class="muted">Прямое подключение по SSH к машине с Nexus (по умолчанию <code>root@адрес:22</code>). Приложение само запустит сервер в фоне, если он ещё не работает, и пробросит его порт через SSH — не нужно вводить IP:порт и держать сессию Termux открытой.</p>
+        <p class="muted">Прямое подключение по SSH к машине с Astral (по умолчанию <code>root@адрес:22</code>). Приложение само запустит сервер в фоне, если он ещё не работает, и пробросит его порт через SSH — не нужно вводить IP:порт и держать сессию Termux открытой.</p>
         <div class="field-row ssh-row">
           <label class="field ssh-target"><span>Адрес SSH <em>(пользователь@хост)</em></span><input id="ssh-target-input" placeholder="root@192.168.1.10" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
           <label class="field ssh-port"><span>Порт</span><input id="ssh-port-input" type="number" inputmode="numeric" value="22" min="1" max="65535"></label>
@@ -163,14 +163,14 @@
         <details class="ssh-advanced">
           <summary>Дополнительно</summary>
           <div class="field-row">
-            <label class="field"><span>Порт Nexus на удалённой машине</span><input id="ssh-remote-port-input" type="number" inputmode="numeric" value="8787" min="1" max="65535"></label>
+            <label class="field"><span>Порт Astral на удалённой машине</span><input id="ssh-remote-port-input" type="number" inputmode="numeric" value="8787" min="1" max="65535"></label>
           </div>
-          <label class="field"><span>Команда запуска сервера <em>(если он ещё не запущен)</em></span><input id="ssh-start-command-input" class="mono" value="cd ~/nexus-ai &amp;&amp; (nohup node server/index.js &gt;&gt; ~/nexus-ai.log 2&gt;&amp;1 &lt;/dev/null &amp;)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><span class="field-hint">Выполняется по SSH, только если порт Nexus не отвечает. Очистите поле, чтобы не запускать сервер автоматически.</span></label>
+          <label class="field"><span>Команда запуска сервера <em>(если он ещё не запущен)</em></span><input id="ssh-start-command-input" class="mono" value="cd ~/nexus-ai &amp;&amp; (nohup node server/index.js &gt;&gt; ~/nexus-ai.log 2&gt;&amp;1 &lt;/dev/null &amp;)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><span class="field-hint">Выполняется по SSH, только если порт Astral не отвечает. Очистите поле, чтобы не запускать сервер автоматически.</span></label>
         </details>
       </div>
 
       <div id="server-mode-url-pane" class="hidden">
-        <p class="muted">Адрес сервера Nexus, запущенного на компьютере, сервере или в Termux (например, <code>http://192.168.1.10:8787</code>).</p>
+        <p class="muted">Адрес сервера Astral, запущенного на компьютере, сервере или в Termux (например, <code>http://192.168.1.10:8787</code>).</p>
         <label class="field"><span>Адрес сервера</span><input id="server-url-input" type="url" placeholder="http://192.168.1.10:8787" autocomplete="off" autocapitalize="off"></label>
       </div>
 
