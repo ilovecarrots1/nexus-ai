@@ -991,7 +991,25 @@ body::after {
   .empty-logo, .typing-dots i, .stream-cursor::after { animation: none !important; }
   .modal-overlay, .modal-card, .popover, .cmdk-card, .toast { animation-duration: .001s !important; }
   .tool-details, .reasoning-body, #sidebar { transition-duration: .001s !important; }
+  .prompt-file-btn { animation-duration: .001s !important; }
 }
+
+
+/* Кнопка загрузки промпта из файла на пустом экране */
+.prompt-file-row { display: flex; justify-content: center; margin-top: 18px; }
+.prompt-file-btn {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  background: var(--sheen), var(--glass-bg-2); border: 1px solid var(--glass-border); color: var(--text-dim);
+  border-radius: 14px; padding: 9px 16px; font-size: 13px; font-weight: 550; font-family: inherit;
+  -webkit-backdrop-filter: var(--glass-blur-sm); backdrop-filter: var(--glass-blur-sm);
+  box-shadow: var(--glass-shadow-sm), inset 0 1px 0 var(--specular);
+  animation: fadeUp .5s cubic-bezier(.24, 1.2, .38, 1) .28s both;
+}
+.prompt-file-btn:hover { transform: translateY(-1px); color: var(--text); border-color: var(--accent-border); box-shadow: 0 10px 26px rgba(80, 100, 220, 0.2), var(--glass-shadow-sm); }
+.prompt-file-btn:active { transform: scale(.95); }
+.pf-ic { display: inline-flex; color: var(--accent); }
+.pf-ic svg { width: 16px; height: 16px; }
+.pf-hint { font-family: var(--mono); font-size: 10.5px; color: var(--text-faint); background: var(--glass-bg-2); border: 1px solid var(--glass-border); border-radius: 6px; padding: 1.5px 7px; }
 
 /* ===== Адаптивность ===== */
 @media (max-width: 900px) {

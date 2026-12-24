@@ -1015,6 +1015,25 @@ function renderSuggestions() {
   if (!box) return;
   box.innerHTML = SUGGESTIONS.map((s, i) => `<button class="suggestion" data-action="suggest" data-idx="${i}"><span class="s-ic">${icon(s.icon)}</span><span><strong>${s.title}</strong><span class="s-sub">${s.sub}</span></span></button>`).join('');
 }
+async function loadPromptFromFile(file) {
+  if (!file) return;
+  if (file.size > 512 * 1024) { toast(`Файл «${file.name}» больше 512 КБ — промпт не влезет в контекст`, 'warn', 5000); return; }
+  try {
+    const content = (await readAsText(file)).replace(/\s+$/, '');
+    if (!content.trim()) { toast(`Файл «${file.name}» пустой`, 'warn'); return; }
+    const input = $('#input');
+    const prev = input.value.trim();
+    input.value = prev ? (prev + '\n\n' + content) : content;
+    autosizeInput();
+    closeSidebar();
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    toast(`Промпт из «${file.name}» загружен — проверь и отправь`, 'ok', 3200);
+  } catch (e) {
+    toast(`Не удалось прочитать «${file.name}»: ${e.message}`, 'err');
+  }
+}
+
 function useSuggestion(idx) {
   const s = SUGGESTIONS[idx];
   if (!s) return;
@@ -3249,6 +3268,12 @@ function bindEvents() {
   $('#btn-send')?.addEventListener('click', () => { if (state.streaming) stopStream(); else sendMessage(); });
   $('#btn-attach')?.addEventListener('click', () => $('#file-input')?.click());
   $('#file-input')?.addEventListener('change', async (e) => { await handleFiles(e.target.files); e.target.value = ''; });
+  $('#btn-prompt-file')?.addEventListener('click', () => $('#prompt-file-input')?.click());
+  $('#prompt-file-input')?.addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) await loadPromptFromFile(f);
+    e.target.value = '';
+  });
   $('#conv-autoapprove')?.addEventListener('change', async (e) => {
     const conv = state.current;
     if (!conv) { e.target.checked = false; return; }

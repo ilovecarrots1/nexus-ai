@@ -65,6 +65,13 @@
             <h1>Чем помочь?</h1>
             <p class="empty-sub">Один клиент для всех моделей, MCP-серверов, SSH-серверов и плагинов.</p>
             <div class="suggestions" id="suggestions"></div>
+            <div class="prompt-file-row">
+              <button class="prompt-file-btn" id="btn-prompt-file" title="Загрузить промпт из файла .md или .txt">
+                <span class="pf-ic" data-icon="file"></span>
+                <span class="pf-text">Загрузить промпт из файла</span>
+                <span class="pf-hint">.md / .txt</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -84,6 +91,7 @@
           </label>
         </div>
         <input type="file" id="file-input" multiple hidden>
+        <input type="file" id="prompt-file-input" accept=".md,.markdown,.mdown,.txt,text/markdown,text/plain" hidden>
       </footer>
     </main>
 
