@@ -136,11 +136,11 @@
           <button type="button" id="ssh-auth-key-btn" data-ssh-auth="key">По ключу</button>
         </div>
         <div id="ssh-auth-password-pane">
-          <label class="field"><span>Пароль SSH</span><input id="ssh-password-input" type="password" placeholder="Пароль пользователя root" autocomplete="off"></label>
+          <label class="field"><span>Пароль SSH</span><div class="input-wrap"><input id="ssh-password-input" type="password" placeholder="Пароль пользователя root" autocomplete="off"><button type="button" class="pw-toggle" data-pw-toggle-for="ssh-password-input" data-icon="eye" title="Показать пароль"></button></div></label>
         </div>
         <div id="ssh-auth-key-pane" class="hidden">
           <label class="field"><span>Приватный SSH-ключ</span><textarea id="ssh-key-input" class="mono" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea></label>
-          <label class="field"><span>Парольная фраза ключа <em>(если задана)</em></span><input id="ssh-passphrase-input" type="password" placeholder="Необязательно" autocomplete="off"></label>
+          <label class="field"><span>Парольная фраза ключа <em>(если задана)</em></span><div class="input-wrap"><input id="ssh-passphrase-input" type="password" placeholder="Необязательно" autocomplete="off"><button type="button" class="pw-toggle" data-pw-toggle-for="ssh-passphrase-input" data-icon="eye" title="Показать"></button></div></label>
         </div>
         <details class="ssh-advanced">
           <summary>Дополнительно</summary>
@@ -156,7 +156,7 @@
         <label class="field"><span>Адрес сервера</span><input id="server-url-input" type="url" placeholder="http://192.168.1.10:8787" autocomplete="off" autocapitalize="off"></label>
       </div>
 
-      <label class="field"><span>Ключ доступа <em>(если задан в настройках сервера)</em></span><input id="server-token-input" type="password" placeholder="Необязательно" autocomplete="off"></label>
+      <label class="field"><span>Ключ доступа <em>(если задан в настройках сервера)</em></span><div class="input-wrap"><input id="server-token-input" type="password" placeholder="Необязательно" autocomplete="off"><button type="button" class="pw-toggle" data-pw-toggle-for="server-token-input" data-icon="eye" title="Показать"></button></div></label>
       <div id="server-screen-error" class="form-error hidden"></div>
       <button class="btn primary block" id="btn-server-connect">Подключиться</button>
       <p class="hint" id="server-screen-hint">В SSH-режиме сервер запускается сам (команда по умолчанию: <code>cd ~/nexus-ai &amp;&amp; npm start</code> в фоне). Убедитесь, что SSH-сервер доступен по сети.</p>

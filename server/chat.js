@@ -125,6 +125,10 @@ export async function handleChat(req, res, deps, body) {
     if (lastUser < 0) { send({ type: 'error', message: 'Нет сообщения для повторной генерации' }); return finish(); }
     conv.messages = conv.messages.slice(0, lastUser + 1);
     send({ type: 'regenerated', conversation: conv });
+  } else if (body.continue) {
+    // Продолжение ответа: не добавляем сообщение пользователя, генерируем дальше.
+    const lastMsg = conv.messages[conv.messages.length - 1];
+    if (!lastMsg) { send({ type: 'error', message: 'Нечего продолжать' }); return finish(); }
   } else {
     let text = String(body.content ?? '');
     for (const att of body.attachments || []) {

@@ -35,6 +35,8 @@ const ICONS = {
   moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
   menu: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
   eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  'eye-off': '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>',
+  play: '<polygon points="6 4 20 12 6 20"/>' + '',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
   key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
@@ -439,20 +441,28 @@ function toast(message, type = 'info', ms = 3500) {
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 250); }, ms);
 }
 
+function animateModalClose(overlay) {
+  if (!overlay || overlay.dataset.closing) return;
+  overlay.dataset.closing = '1';
+  const done = () => { overlay.remove(); hydrateIcons(document); };
+  if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return done();
+  overlay.classList.add('closing');
+  setTimeout(done, 190);
+}
+
 function closeTopModal(overlay) {
   if (!overlay) return;
   if (overlay.id === 'settings-overlay') return closeSettings();
   if (overlay.id === 'approval-overlay') return; // требует решения
   if (overlay.id === 'cmdk-overlay') { closeCommandPalette(); return; }
-  overlay.remove();
-  hydrateIcons(document);
+  animateModalClose(overlay);
 }
 
 function openImageModal(src) {
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.innerHTML = `<div class="modal-card" style="width:auto;max-width:94vw;background:transparent;border:none;box-shadow:none"><img src="${esc(src)}" style="max-width:92vw;max-height:88dvh;border-radius:14px;box-shadow:var(--shadow)" alt=""></div>`;
-  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay || e.target.tagName === 'IMG') overlay.remove(); });
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay || e.target.tagName === 'IMG') animateModalClose(overlay); });
   $('#modal-root').appendChild(overlay);
 }
 
@@ -477,7 +487,7 @@ function openPreview(id) {
       <button class="icon-btn" data-action="close-modal">${icon('x')}</button></div>
     <iframe class="preview-frame" sandbox="allow-scripts allow-modals allow-forms allow-popups" srcdoc="${esc(doc)}"></iframe>
   </div>`;
-  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) overlay.remove(); });
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) animateModalClose(overlay); });
   $('#modal-root').appendChild(overlay);
   hydrateIcons(overlay);
 }
@@ -487,7 +497,11 @@ function openPreview(id) {
  * ============================================================ */
 function closePopover() {
   if (!state.popover) return;
-  try { state.popover.el.remove(); } catch { /* ignore */ }
+  const el = state.popover.el;
+  try {
+    el.classList.add('closing');
+    setTimeout(() => el.remove(), 130);
+  } catch { /* ignore */ }
   const anchor = state.popover.anchor;
   if (anchor) anchor.classList.remove('active');
   state.popover = null;
@@ -566,11 +580,11 @@ function toolCallsHtml(tools) {
         <span class="tool-state ${st.cls}">${stateIcon}${st.label}${status === 'ok' && tc.durationMs ? ` · ${fmtDur(tc.durationMs)}` : ''}</span>
         ${icon('chevron-right', 'tool-caret')}
       </div>
-      <div class="tool-details">
+      <div class="tool-details"><div class="tool-details-inner">
         <div><div class="tool-section-title">Аргументы</div><pre class="tool-pre">${esc(argsText)}</pre></div>
         ${tc.result !== undefined && tc.result !== null ? `<div><div class="tool-section-title">Результат</div><pre class="tool-pre">${esc(tc.result)}</pre></div>` : ''}
         ${tc.description && status === 'awaiting' ? `<div class="tool-desc">${esc(tc.description)}</div>` : ''}
-      </div>
+      </div></div>
     </div>`;
   }).join('')}</div>`;
 }
@@ -603,12 +617,13 @@ function userMsgHtml(m, index) {
       <div class="msg-actions">
         <button class="act-btn" data-action="copy-msg" data-index="${index}" title="Скопировать">${icon('copy')}</button>
         <button class="act-btn" data-action="edit-msg" data-index="${index}" title="Изменить и отправить заново">${icon('edit')}Изменить</button>
+        <button class="act-btn" data-action="del-msg" data-index="${index}" title="Удалить сообщение">${icon('trash')}</button>
       </div>
     </div>
   </div>`;
 }
 
-function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, live = false, index = -1, canRegenerate = false }) {
+function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, live = false, index = -1, canRegenerate = false, canContinue = false }) {
   const model = msg.model || (live ? state.currentModel : null);
   const modelLabel = model?.modelId || '';
   const showReasoning = state.data?.settings?.showReasoning !== false;
@@ -632,6 +647,8 @@ function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, l
     h += `<div class="msg-actions">
       ${msg.content ? `<button class="act-btn" data-action="copy-msg" data-index="${index}" title="Скопировать ответ">${icon('copy')}Копировать</button>` : ''}
       ${canRegenerate ? `<button class="act-btn" data-action="regenerate" title="Сгенерировать ответ заново">${icon('refresh')}Заново</button>` : ''}
+      ${canContinue ? `<button class="act-btn" data-action="continue-msg" title="Продолжить генерацию">${icon('play')}Продолжить</button>` : ''}
+      <button class="act-btn" data-action="del-msg" data-index="${index}" title="Удалить сообщение">${icon('trash')}</button>
       ${usage ? `<span class="usage">${usage}</span>` : ''}
     </div>`;
   }
@@ -650,7 +667,11 @@ function renderMessages(opts = {}) {
   let html = '';
   for (const item of normalized) {
     if (item.kind === 'user') html += userMsgHtml(item.msg, item.index);
-    else html += assistantMsgHtml({ msg: item.msg, tools: item.tools, index: item.index, canRegenerate: item.index === lastAssistantIndex && !state.streaming });
+    else html += assistantMsgHtml({
+      msg: item.msg, tools: item.tools, index: item.index,
+      canRegenerate: item.index === lastAssistantIndex && !state.streaming,
+      canContinue: item.index === lastAssistantIndex && !state.streaming && !item.msg.error && Boolean(item.msg.content),
+    });
   }
   let liveVisible = false;
   if (state.live) {
@@ -1193,7 +1214,7 @@ async function reloadCurrentConversation() {
   requestAnimationFrame(() => scrollToBottom(false));
 }
 
-async function sendMessage(textOverride, { regenerate = false } = {}) {
+async function sendMessage(textOverride, { regenerate = false, cont = false } = {}) {
   if (state.streaming) return;
   if (!state.current) await newChat();
   const conv = state.current;
@@ -1207,7 +1228,7 @@ async function sendMessage(textOverride, { regenerate = false } = {}) {
   const input = $('#input');
   const text = textOverride !== undefined && textOverride !== null ? String(textOverride) : input.value.trim();
   const att = [...state.pendingAttachments];
-  if (!regenerate && !text && !att.length) return;
+  if (!regenerate && !cont && !text && !att.length) return;
 
   if (!regenerate && conv.messages.length === 0 && (!conv.title || conv.title === 'Новый чат') && text) {
     const firstLine = text.split('\n')[0].replace(/\s+/g, ' ');
@@ -1216,7 +1237,7 @@ async function sendMessage(textOverride, { regenerate = false } = {}) {
   const images = att.filter((a) => a.kind === 'image').map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
   const attachments = att.filter((a) => a.kind === 'text').map((a) => ({ name: a.name, content: a.content }));
 
-  if (!regenerate) {
+  if (!regenerate && !cont) {
     let display = text;
     for (const a of attachments) display += `\n\n[Вложение: ${a.name}]\n\`\`\`\n${a.content.slice(0, 4000)}${a.content.length > 4000 ? '\n…' : ''}\n\`\`\``;
     conv.messages.push({ id: 'local-' + uid(), role: 'user', content: display, images, createdAt: new Date().toISOString() });
@@ -1244,7 +1265,7 @@ async function sendMessage(textOverride, { regenerate = false } = {}) {
   scrollToBottom(true);
 
   const convId = conv.id;
-  const body = { conversationId: convId, model: state.currentModel, regenerate, content: text, images, attachments };
+  const body = { conversationId: convId, model: state.currentModel, regenerate, continue: cont, content: text, images, attachments };
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (state.token) headers['X-Access-Token'] = state.token;
@@ -1596,22 +1617,58 @@ async function deleteCurrentChat() {
   await deleteConversation(c.id);
 }
 
-async function editUserMessage(index) {
+function editUserMessage(index) {
   const conv = state.current;
   if (!conv || state.streaming) return;
   const m = conv.messages[index];
   if (!m || m.role !== 'user') return;
-  if ((conv.messages.length - 1) > index && !confirm('Сообщение и все ответы после него будут удалены. Продолжить?')) return;
-  const newText = prompt('Редактировать сообщение:', m.content);
-  if (newText === null) return;
-  const clean = newText.trim();
-  if (!clean) return;
-  try {
+  const bubble = document.querySelector(`.msg.user[data-index="${index}"] .bubble`);
+  if (!bubble || bubble.querySelector('.edit-msg-input')) return;
+  const original = String(m.content || '');
+  bubble.innerHTML = `<div class="edit-wrap"><textarea class="edit-msg-input"></textarea><div class="edit-hint">Enter — сохранить и отправить · Esc — отмена</div></div>`;
+  const ta = bubble.querySelector('.edit-msg-input');
+  ta.value = original;
+  const autosize = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 280) + 'px'; };
+  autosize();
+  ta.focus();
+  try { ta.setSelectionRange(original.length, original.length); } catch { /* ignore */ }
+  ta.addEventListener('input', autosize);
+  let closed = false;
+  const close = () => { if (closed) return; closed = true; renderMessages(); };
+  const commit = async () => {
+    if (closed) return;
+    const clean = ta.value.trim();
+    if (!clean || clean === original) { close(); return; }
+    closed = true;
     const remaining = conv.messages.slice(0, index);
+    try {
+      await api(`/api/conversations/${conv.id}`, { method: 'PATCH', body: JSON.stringify({ messages: remaining }) });
+      conv.messages = remaining;
+      renderAll();
+      await sendMessage(clean);
+    } catch (e) { toast(e.message, 'err'); renderMessages(); }
+  };
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); commit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(); }
+  });
+}
+
+async function deleteMessage(index) {
+  const conv = state.current;
+  if (!conv || state.streaming) return;
+  const m = conv.messages[index];
+  if (!m) return;
+  let end = index + 1;
+  if (m.role === 'assistant') while (end < conv.messages.length && conv.messages[end].role === 'tool') end += 1;
+  if (!confirm('Удалить это сообщение?')) return;
+  const remaining = conv.messages.slice(0, index).concat(conv.messages.slice(end));
+  try {
     await api(`/api/conversations/${conv.id}`, { method: 'PATCH', body: JSON.stringify({ messages: remaining }) });
     conv.messages = remaining;
     renderAll();
-    await sendMessage(clean);
+    updateConvSummary();
+    toast('Сообщение удалено', 'ok', 1500);
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -1937,7 +1994,7 @@ function openSettings(tab = 'providers') {
 
 function closeSettings() {
   const o = $('#settings-overlay');
-  if (o) o.remove();
+  if (o) animateModalClose(o);
   settingsState.editing = null; settingsState.form = null; settingsState.formTitle = '';
 }
 
@@ -2863,7 +2920,7 @@ function paletteCommands() {
 
 function closeCommandPalette() {
   const o = $('#cmdk-overlay');
-  if (o) o.remove();
+  if (o) animateModalClose(o);
 }
 
 function openCommandPalette() {
@@ -2961,7 +3018,7 @@ async function handleAction(action, el, e) {
       downloadText(`nexus-code.${ext}`, item.code, 'text/plain;charset=utf-8');
       break;
     }
-    case 'close-modal': el.closest('.modal-overlay')?.remove(); break;
+    case 'close-modal': animateModalClose(el.closest('.modal-overlay')); break;
     case 'toggle-reasoning': toggleReasoning(el); break;
     case 'zoom-image': { const img = el.closest('img'); if (img) openImageModal(img.src); break; }
     case 'copy-msg': {
@@ -2971,6 +3028,8 @@ async function handleAction(action, el, e) {
     }
     case 'edit-msg': editUserMessage(Number(el.dataset.index)); break;
     case 'regenerate': sendMessage(null, { regenerate: true }); break;
+    case 'continue-msg': sendMessage(null, { cont: true }); break;
+    case 'del-msg': deleteMessage(Number(el.dataset.index)); break;
     case 'toggle-tool': toggleToolCard(el); break;
     case 'select-model': chooseModel(el.dataset.provider, el.dataset.model); break;
     case 'open-model-settings': closePopover(); openSettings('providers'); break;
@@ -3159,6 +3218,14 @@ function bindEvents() {
       setBusy(btn, false);
     }
   });
+  $$('.pw-toggle').forEach((b) => b.addEventListener('click', () => {
+    const inp = $('#' + b.dataset.pwToggleFor);
+    if (!inp) return;
+    const show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    b.innerHTML = icon(show ? 'eye-off' : 'eye');
+    b.title = show ? 'Скрыть' : 'Показать';
+  }));
   $$('#server-mode-seg [data-server-mode]').forEach((b) => b.addEventListener('click', () => setServerMode(b.dataset.serverMode)));
   $$('#ssh-auth-seg [data-ssh-auth]').forEach((b) => b.addEventListener('click', () => setSshAuth(b.dataset.sshAuth)));
   ['#ssh-password-input', '#ssh-passphrase-input'].forEach((sel) => $(sel)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); }));
@@ -3227,7 +3294,7 @@ function bindEvents() {
       if ($('#cmdk-overlay')) { closeCommandPalette(); return; }
       if (state.popover) { closePopover(); return; }
       const modal = $$('#modal-root .modal-overlay').pop();
-      if (modal) { modal.remove(); return; }
+      if (modal) { closeTopModal(modal); return; }
       if ($('#right-panel')?.classList.contains('open')) { closePanel(); return; }
       closeSidebar();
       return;
