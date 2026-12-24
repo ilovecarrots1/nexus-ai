@@ -105,6 +105,126 @@ function normalizeServerUrl(v) {
 function isNativePlatform() {
   try { return Boolean(window.Capacitor?.isNativePlatform?.()); } catch { return false; }
 }
+
+/* ---------- Прямое SSH-подключение (нативный плагин SshTunnel в APK) ---------- */
+const DEFAULT_SSH_START = 'cd ~/nexus-ai && (nohup node server/index.js >> ~/nexus-ai.log 2>&1 </dev/null &)';
+function sshPluginAvailable() {
+  const cap = window.Capacitor;
+  if (!cap || !isNativePlatform()) return false;
+  return typeof cap.nativePromise === 'function' || Boolean(cap.Plugins?.SshTunnel);
+}
+async function sshNative(method, options = {}) {
+  const cap = window.Capacitor;
+  if (!cap || !isNativePlatform()) throw new Error('Прямое SSH-подключение доступно в Android-приложении. В браузере используйте вкладку «IP : порт».');
+  if (typeof cap.nativePromise === 'function') return cap.nativePromise('SshTunnel', method, options);
+  if (cap.Plugins?.SshTunnel?.[method]) return cap.Plugins.SshTunnel[method](options);
+  throw new Error('SSH-модуль недоступен в этой сборке приложения');
+}
+function getSshConfig() {
+  try { const v = JSON.parse(localStorage.getItem('nexus.ssh') || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+}
+function saveSshConfig(cfg) { try { localStorage.setItem('nexus.ssh', JSON.stringify(cfg)); } catch { /* ignore */ } }
+function parseSshTarget(raw, fallbackPort = 22) {
+  let s = String(raw || '').trim();
+  if (!s) return { host: '', username: 'root', port: Number(fallbackPort) || 22 };
+  s = s.replace(/^ssh\s+/i, '').replace(/^ssh:\/\//i, '');
+  let user = 'root';
+  let port = Number(fallbackPort) || 22;
+  const mPort = s.match(/(?:^|\s)-p\s+(\d+)/);
+  if (mPort) { port = Number(mPort[1]) || port; s = s.replace(mPort[0], ' ').trim(); }
+  const mUser = s.match(/(?:^|\s)-l\s+([^\s]+)/);
+  if (mUser) { user = mUser[1] || user; s = s.replace(mUser[0], ' ').trim(); }
+  let host = s.split(/\s+/)[0] || '';
+  if (host.includes('@')) { const i = host.lastIndexOf('@'); user = host.slice(0, i) || user; host = host.slice(i + 1); }
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    if (end > 0) { const rest = host.slice(end + 1); host = host.slice(1, end); if (rest.startsWith(':')) port = Number(rest.slice(1)) || port; }
+  } else if (host.includes(':') && host.split(':').length === 2) {
+    const [h, p] = host.split(':');
+    host = h; port = Number(p) || port;
+  }
+  return { host: host || '', username: user || 'root', port };
+}
+function setSshAuth(auth) {
+  state.sshAuth = auth === 'key' ? 'key' : 'password';
+  $('#ssh-auth-password-btn')?.classList.toggle('active', state.sshAuth === 'password');
+  $('#ssh-auth-key-btn')?.classList.toggle('active', state.sshAuth === 'key');
+  $('#ssh-auth-password-pane')?.classList.toggle('hidden', state.sshAuth !== 'password');
+  $('#ssh-auth-key-pane')?.classList.toggle('hidden', state.sshAuth !== 'key');
+}
+function setServerMode(mode) {
+  const m = mode === 'url' ? 'url' : 'ssh';
+  state.serverMode = m;
+  $('#server-mode-ssh')?.classList.toggle('active', m === 'ssh');
+  $('#server-mode-url')?.classList.toggle('active', m === 'url');
+  $('#server-mode-ssh-pane')?.classList.toggle('hidden', m !== 'ssh');
+  $('#server-mode-url-pane')?.classList.toggle('hidden', m !== 'url');
+  const hint = $('#server-screen-hint');
+  if (hint) {
+    hint.innerHTML = m === 'ssh'
+      ? 'Сервер запускается автоматически по SSH, если ещё не работает. Нужен SSH-доступ к машине с Nexus и установленный там Node.js.'
+      : 'Запуск сервера вручную: <code>cd nexus-ai &amp;&amp; npm start</code>. Убедитесь, что телефон и сервер в одной сети.';
+  }
+  try { localStorage.setItem('nexus.serverMode', m); } catch { /* ignore */ }
+}
+function fillServerScreenForm() {
+  const cfg = getSshConfig();
+  const target = $('#ssh-target-input');
+  if (target) target.value = cfg.target || (cfg.host ? `${cfg.username || 'root'}@${cfg.host}` : '');
+  if ($('#ssh-port-input')) $('#ssh-port-input').value = cfg.port || 22;
+  if ($('#ssh-password-input')) $('#ssh-password-input').value = cfg.password || '';
+  if ($('#ssh-key-input')) $('#ssh-key-input').value = cfg.privateKey || '';
+  if ($('#ssh-passphrase-input')) $('#ssh-passphrase-input').value = cfg.passphrase || '';
+  if ($('#ssh-remote-port-input')) $('#ssh-remote-port-input').value = cfg.remotePort || 8787;
+  if ($('#ssh-start-command-input')) $('#ssh-start-command-input').value = cfg.startCommand ?? DEFAULT_SSH_START;
+  setSshAuth(cfg.auth === 'key' ? 'key' : 'password');
+  const urlInput = $('#server-url-input');
+  if (urlInput && !urlInput.value) urlInput.value = state.serverBase || (isNativePlatform() ? '' : location.origin);
+  const tokInput = $('#server-token-input');
+  if (tokInput) tokInput.value = state.token || '';
+}
+function readSshForm() {
+  const parsed = parseSshTarget($('#ssh-target-input')?.value || '', $('#ssh-port-input')?.value || 22);
+  const auth = state.sshAuth === 'key' ? 'key' : 'password';
+  return {
+    target: ($('#ssh-target-input')?.value || '').trim(),
+    host: parsed.host,
+    username: parsed.username,
+    port: parsed.port,
+    auth,
+    password: auth === 'password' ? ($('#ssh-password-input')?.value || '') : '',
+    privateKey: auth === 'key' ? ($('#ssh-key-input')?.value || '') : '',
+    passphrase: auth === 'key' ? ($('#ssh-passphrase-input')?.value || '') : '',
+    remotePort: Number($('#ssh-remote-port-input')?.value) || 8787,
+    startCommand: $('#ssh-start-command-input')?.value ?? DEFAULT_SSH_START,
+  };
+}
+async function connectSshTunnel(cfg) {
+  const res = await sshNative('connect', {
+    host: cfg.host,
+    port: Number(cfg.port) || 22,
+    username: cfg.username || 'root',
+    password: cfg.auth === 'key' ? '' : (cfg.password || ''),
+    privateKey: cfg.auth === 'key' ? (cfg.privateKey || '') : '',
+    passphrase: cfg.auth === 'key' ? (cfg.passphrase || '') : '',
+    remoteHost: '127.0.0.1',
+    remotePort: Number(cfg.remotePort) || 8787,
+    startCommand: cfg.startCommand ?? DEFAULT_SSH_START,
+    timeoutMs: 15000,
+  });
+  const localPort = Number(res?.localPort);
+  if (!localPort) throw new Error('SSH-туннель не создан');
+  state.serverBase = `http://127.0.0.1:${localPort}`;
+  state.sshHost = cfg.target || `${cfg.username || 'root'}@${cfg.host}`;
+  state.sshActive = true;
+  return res;
+}
+async function stopSshTunnel() {
+  if (!state.sshActive || !sshPluginAvailable()) { state.sshActive = false; state.sshHost = ''; return; }
+  try { await sshNative('disconnect', {}); } catch { /* ignore */ }
+  state.sshActive = false;
+  state.sshHost = '';
+}
 function downloadText(name, text, mime = 'text/plain;charset=utf-8') {
   const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -119,6 +239,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * ============================================================ */
 const state = {
   serverBase: localStorage.getItem('nexus.serverUrl') || '',
+  serverMode: localStorage.getItem('nexus.serverMode') || '',
+  sshAuth: 'password',
+  sshHost: '',
+  sshActive: false,
   token: localStorage.getItem('nexus.token') || '',
   data: null,
   tools: [],
@@ -175,11 +299,13 @@ async function api(path, { method = 'GET', body, signal, timeoutMs = 30000 } = {
 
 function showServerScreen(errorMsg) {
   const scr = $('#server-screen');
+  const wasHidden = scr.classList.contains('hidden');
   scr.classList.remove('hidden');
-  const urlInput = $('#server-url-input');
-  const tokInput = $('#server-token-input');
-  if (!urlInput.value) urlInput.value = state.serverBase || (isNativePlatform() ? '' : location.origin);
-  tokInput.value = state.token || '';
+  if (wasHidden) {
+    fillServerScreenForm();
+    const mode = state.serverMode || localStorage.getItem('nexus.serverMode') || (isNativePlatform() ? 'ssh' : 'url');
+    setServerMode(mode);
+  }
   const errEl = $('#server-screen-error');
   if (errorMsg) { errEl.textContent = errorMsg; errEl.classList.remove('hidden'); } else errEl.classList.add('hidden');
 }
@@ -188,8 +314,11 @@ function hideServerScreen() { $('#server-screen').classList.add('hidden'); }
 function updateServerPill(ok) {
   const dot = $('#server-dot');
   const text = $('#server-pill-text');
+  if (!dot || !text) return;
   dot.className = 'dot ' + (ok ? 'ok' : 'err');
-  const label = state.serverBase ? state.serverBase.replace(/^https?:\/\//i, '') : (location.host || 'локальный сервер');
+  const sshLabel = state.sshHost ? `${state.sshHost} · SSH` : 'SSH';
+  const label = state.serverMode === 'ssh' ? sshLabel
+    : (state.serverBase ? state.serverBase.replace(/^https?:\/\//i, '') : (location.host || 'локальный сервер'));
   text.textContent = ok ? label : `${label} — нет связи`;
 }
 
@@ -233,7 +362,7 @@ function applyTheme(theme) {
   const link = $('#hljs-theme');
   if (link) link.href = t === 'light' ? '/vendor/hljs-github.min.css' : '/vendor/hljs-github-dark.min.css';
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', t === 'light' ? '#f5f6fa' : '#0b0e14');
+  if (meta) meta.setAttribute('content', t === 'light' ? '#eef2fc' : '#070a13');
   try { localStorage.setItem('nexus.theme', t); } catch { /* ignore */ }
 }
 function toggleTheme() {
@@ -2657,17 +2786,22 @@ async function applyClientServer() {
   const url = normalizeServerUrl(urlRaw);
   const prevBase = state.serverBase;
   const prevToken = state.token;
+  const prevMode = state.serverMode;
   state.serverBase = url === normalizeServerUrl(location.origin) && !isNativePlatform() ? '' : url;
   state.token = tok.trim();
   state.connected = false;
+  state.serverMode = 'url';
   try {
     await connectAndLoad();
+    await stopSshTunnel();
+    localStorage.setItem('nexus.serverMode', 'url');
     localStorage.setItem('nexus.serverUrl', state.serverBase);
     localStorage.setItem('nexus.token', state.token);
     closeSettings();
     toast('Подключение установлено', 'ok', 2000);
   } catch (e) {
     state.serverBase = prevBase;
+    state.serverMode = prevMode;
     state.token = prevToken;
     if (e.authRequired) showSettingsError('Сервер требует другой ключ доступа: ' + e.message);
     else showSettingsError('Не удалось подключиться: ' + e.message);
@@ -2676,9 +2810,21 @@ async function applyClientServer() {
 
 async function reconnectFromPill() {
   try {
-    const info = await api('/api/health', { timeoutMs: 6000 });
+    let info;
+    try {
+      info = await api('/api/health', { timeoutMs: 6000 });
+    } catch (e) {
+      // Если SSH-туннель оборвался (например, сменился IP или уснул телефон) — поднимаем заново.
+      if (state.serverMode === 'ssh' && sshPluginAvailable()) {
+        const cfg = getSshConfig();
+        if (cfg.host && (cfg.password || cfg.privateKey)) await connectSshTunnel(cfg);
+        else throw e;
+        info = await api('/api/health', { timeoutMs: 8000 });
+      } else throw e;
+    }
     await refreshState();
-    toast(`Сервер доступен: ${state.serverBase || location.origin} · Nexus ${info.version || ''}`, 'ok', 2500);
+    const where = state.serverMode === 'ssh' ? `${state.sshHost || 'SSH'} · SSH` : (state.serverBase || location.origin);
+    toast(`Сервер доступен: ${where} · Nexus ${info.version || ''}`, 'ok', 2500);
   } catch (e) {
     if (e.authRequired) showServerScreen('Требуется ключ доступа');
     else { updateServerPill(false); toast('Нет связи с сервером: ' + e.message, 'err', 5000); showServerScreen(e.message); }
@@ -2974,17 +3120,37 @@ function bindEvents() {
   $('#btn-server-connect')?.addEventListener('click', async () => {
     const btn = $('#btn-server-connect');
     const errEl = $('#server-screen-error');
-    const raw = $('#server-url-input')?.value || '';
-    const url = normalizeServerUrl(raw);
-    if (!url) { errEl.textContent = 'Укажите адрес сервера, например http://192.168.1.10:8787'; errEl.classList.remove('hidden'); return; }
-    state.serverBase = (!isNativePlatform() && url === normalizeServerUrl(location.origin)) ? '' : url;
-    state.token = ($('#server-token-input')?.value || '').trim();
+    const token = ($('#server-token-input')?.value || '').trim();
     setBusy(btn, true);
+    errEl.classList.add('hidden');
     try {
-      await connectAndLoad();
-      try { localStorage.setItem('nexus.serverUrl', state.serverBase); localStorage.setItem('nexus.token', state.token); } catch { /* ignore */ }
-      errEl.classList.add('hidden');
-      toast('Подключено к серверу Nexus', 'ok', 2200);
+      if (state.serverMode === 'ssh') {
+        if (!sshPluginAvailable()) throw new Error('Прямое SSH-подключение доступно только в Android-приложении. Здесь используйте вкладку «IP : порт».');
+        const cfg = readSshForm();
+        if (!cfg.host) throw new Error('Укажите адрес SSH, например root@192.168.1.10');
+        if (cfg.auth === 'password' && !cfg.password) throw new Error('Введите пароль SSH или выберите вход по ключу');
+        if (cfg.auth === 'key' && !cfg.privateKey.trim()) throw new Error('Вставьте приватный SSH-ключ');
+        state.token = token;
+        state.serverMode = 'ssh';
+        await connectSshTunnel(cfg);
+        await connectAndLoad();
+        saveSshConfig(cfg);
+        try { localStorage.setItem('nexus.serverMode', 'ssh'); localStorage.setItem('nexus.token', state.token); } catch { /* ignore */ }
+        errEl.classList.add('hidden');
+        toast('Подключено через SSH', 'ok', 2200);
+      } else {
+        const raw = $('#server-url-input')?.value || '';
+        const url = normalizeServerUrl(raw);
+        if (!url) throw new Error('Укажите адрес сервера, например http://192.168.1.10:8787');
+        state.serverBase = (!isNativePlatform() && url === normalizeServerUrl(location.origin)) ? '' : url;
+        state.token = token;
+        state.serverMode = 'url';
+        await connectAndLoad();
+        await stopSshTunnel();
+        try { localStorage.setItem('nexus.serverMode', 'url'); localStorage.setItem('nexus.serverUrl', state.serverBase); localStorage.setItem('nexus.token', state.token); } catch { /* ignore */ }
+        errEl.classList.add('hidden');
+        toast('Подключено к серверу Nexus', 'ok', 2200);
+      }
     } catch (e) {
       errEl.textContent = e.authRequired ? 'Сервер требует ключ доступа. Проверьте ключ и попробуйте снова.' : (e.message || String(e));
       errEl.classList.remove('hidden');
@@ -2993,6 +3159,9 @@ function bindEvents() {
       setBusy(btn, false);
     }
   });
+  $$('#server-mode-seg [data-server-mode]').forEach((b) => b.addEventListener('click', () => setServerMode(b.dataset.serverMode)));
+  $$('#ssh-auth-seg [data-ssh-auth]').forEach((b) => b.addEventListener('click', () => setSshAuth(b.dataset.sshAuth)));
+  ['#ssh-password-input', '#ssh-passphrase-input'].forEach((sel) => $(sel)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); }));
   $('#server-url-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); });
   $('#server-token-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); });
 
@@ -3094,10 +3263,28 @@ async function boot() {
   renderSuggestions();
   renderAttachments();
   bindEvents();
-  if (isNativePlatform() && !state.serverBase) {
-    updateServerPill(false);
-    showServerScreen();
-    return;
+  if (isNativePlatform()) {
+    const savedCfg = getSshConfig();
+    const mode = state.serverMode || (state.serverBase ? 'url' : 'ssh');
+    const hasSshCreds = Boolean(savedCfg.host && (savedCfg.password || savedCfg.privateKey));
+    if (mode === 'ssh' && hasSshCreds && sshPluginAvailable()) {
+      state.serverMode = 'ssh';
+      try {
+        await connectSshTunnel(savedCfg);
+        await connectAndLoad();
+        return;
+      } catch (e) {
+        state.connected = false;
+        updateServerPill(false);
+        showServerScreen(e.authRequired ? 'Сервер требует ключ доступа. Введите его ниже.' : (e.message || String(e)));
+        return;
+      }
+    }
+    if (!state.serverBase) {
+      updateServerPill(false);
+      showServerScreen();
+      return;
+    }
   }
   try {
     await connectAndLoad();
