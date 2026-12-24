@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#070a13">
+  <meta name="theme-color" content="#131316">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Astral</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236d7cff'/%3E%3Cstop offset='1' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 46V18l28 28V18' fill='none' stroke='white' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23111'/%3E%3Cpath d='M18 46V18l28 28V18' fill='none' stroke='white' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/vendor/hljs-github-dark.min.css" id="hljs-theme">
@@ -34,6 +34,7 @@
           <span class="dot ok" id="server-dot"></span>
           <span id="server-pill-text">Сервер</span>
         </button>
+        <button class="icon-btn" id="btn-theme-toggle" data-icon="moon" title="Переключить тему (светлая/тёмная)"></button>
         <button class="icon-btn" id="btn-settings" data-icon="settings" title="Настройки (Ctrl+,)"></button>
       </div>
     </aside>
@@ -130,6 +131,7 @@
   </div>
 
   <div id="modal-root"></div>
+  <div id="screen-vignette"></div>
   <div id="popover-root"></div>
   <div id="toasts"></div>
   <div id="drop-overlay" class="hidden"><div class="drop-box"><span data-icon="paperclip"></span><strong>Отпустите файлы, чтобы прикрепить</strong></div></div>

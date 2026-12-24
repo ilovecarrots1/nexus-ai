@@ -384,15 +384,21 @@ function applyTheme(theme) {
   const link = $('#hljs-theme');
   if (link) link.href = t === 'light' ? '/vendor/hljs-github.min.css' : '/vendor/hljs-github-dark.min.css';
   const meta = $('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', t === 'light' ? '#eef2fc' : '#070a13');
+  if (meta) meta.setAttribute('content', t === 'light' ? '#f5f5f6' : '#131316');
+  const btn = $('#btn-theme-toggle');
+  if (btn) { btn.innerHTML = icon(t === 'light' ? 'moon' : 'sun'); btn.title = t === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'; }
   try { localStorage.setItem('nexus.theme', t); } catch { /* ignore */ }
 }
-function toggleTheme() {
-  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+function setTheme(theme, { silent = false } = {}) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  if (document.documentElement.dataset.theme === next) return;
   applyTheme(next);
   const s = state.data?.settings;
   if (s) { s.theme = next; api('/api/settings', { method: 'PATCH', body: JSON.stringify({ theme: next }) }).catch(() => {}); }
-  toast(next === 'light' ? 'Светлая тема' : 'Тёмная тема', 'ok', 1500);
+  if (!silent) toast(next === 'light' ? 'Светлая тема' : 'Тёмная тема', 'ok', 1500);
+}
+function toggleTheme() {
+  setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 }
 
 /* ============================================================
@@ -522,6 +528,8 @@ function closePopover() {
     el.classList.add('closing');
     setTimeout(() => el.remove(), 130);
   } catch { /* ignore */ }
+  const veil = $('#popover-root .pop-veil');
+  if (veil) { veil.classList.add('out'); setTimeout(() => veil.remove(), 130); }
   const anchor = state.popover.anchor;
   if (anchor) anchor.classList.remove('active');
   state.popover = null;
@@ -559,6 +567,11 @@ function showPopover(el, anchor, { type = '', align = 'left' } = {}) {
   closePopover();
   const root = $('#popover-root');
   root.innerHTML = '';
+  // вуаль: размываем фон позади поповера
+  const veil = document.createElement('div');
+  veil.className = 'pop-veil';
+  veil.addEventListener('mousedown', (e) => { e.stopPropagation(); closePopover(); });
+  root.appendChild(veil);
   root.appendChild(el);
   positionPopover(el, anchor, align);
   anchor.classList.add('active');
@@ -2095,8 +2108,8 @@ function initTerminal() {
     fontSize: 13,
     fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace",
     theme: {
-      background: '#070a10', foreground: '#e6edf3', cursor: '#7c8cff', cursorAccent: '#070a10',
-      selectionBackground: 'rgba(124,140,255,0.32)', black: '#161b22', red: '#ff7b72', green: '#3fb950',
+      background: '#0d0d10', foreground: '#e8e8ea', cursor: '#f4f4f5', cursorAccent: '#0d0d10',
+      selectionBackground: 'rgba(255,255,255,0.22)', black: '#161b22', red: '#ff7b72', green: '#3fb950',
       yellow: '#d29922', blue: '#58a6ff', magenta: '#bc8cff', cyan: '#39c5cf', white: '#b1bac4',
       brightBlack: '#6e7681', brightRed: '#ffa198', brightGreen: '#56d364', brightYellow: '#e3b341',
       brightBlue: '#79c0ff', brightMagenta: '#d2a8ff', brightCyan: '#56d4dd', brightWhite: '#ffffff',
@@ -3023,11 +3036,14 @@ function generalHtml() {
   const t = document.documentElement.dataset.theme || s.theme || 'dark';
   return `<div class="settings-form">
     <div class="form-section-title">Интерфейс</div>
+    <div class="field"><span>Тема оформления</span>
+      <div class="seg theme-seg">
+        <button type="button" data-action="set-theme" data-theme="dark" class="${t === 'dark' ? 'active' : ''}">${icon('moon')}Тёмная</button>
+        <button type="button" data-action="set-theme" data-theme="light" class="${t === 'light' ? 'active' : ''}">${icon('sun')}Светлая</button>
+      </div>
+      <span class="field-hint">Применяется сразу и сохраняется на сервере.</span>
+    </div>
     <div class="field-row">
-      <label class="field"><span>Тема оформления</span><select id="gf-theme">
-        <option value="dark" ${t === 'dark' ? 'selected' : ''}>Тёмная</option>
-        <option value="light" ${t === 'light' ? 'selected' : ''}>Светлая</option>
-      </select></label>
       <label class="field"><span>Поведение клавиши Enter</span><select id="gf-sendOnEnter">
         <option value="true" ${s.sendOnEnter !== false ? 'selected' : ''}>Enter — отправить, Shift+Enter — новая строка</option>
         <option value="false" ${s.sendOnEnter === false ? 'selected' : ''}>Ctrl+Enter — отправить, Enter — новая строка</option>
@@ -3071,7 +3087,6 @@ async function saveGeneral() {
   const btn = $('[data-action="save-general"]');
   setBusy(btn, true);
   const payload = {
-    theme: g('gf-theme')?.value === 'light' ? 'light' : 'dark',
     sendOnEnter: g('gf-sendOnEnter')?.value !== 'false',
     autoApproveTools: Boolean(g('gf-autoApprove')?.checked),
     showReasoning: Boolean(g('gf-showReasoning')?.checked),
@@ -3090,7 +3105,6 @@ async function saveGeneral() {
       state.token = newToken;
       try { localStorage.setItem('nexus.token', newToken); } catch { /* ignore */ }
     }
-    applyTheme(payload.theme);
     updateStreamingUI();
     renderSettingsModal({ keepScroll: true });
     toast('Настройки сохранены', 'ok', 1800);
@@ -3391,6 +3405,7 @@ async function handleAction(action, el, e) {
       break;
     }
     case 'save-general': saveGeneral(); break;
+    case 'set-theme': setTheme(el.dataset.theme || 'dark'); renderSettingsModal({ keepScroll: true }); break;
     case 'clear-access-token': clearAccessToken(); break;
     case 'client-server-apply': applyClientServer(); break;
     default: break;
@@ -3433,6 +3448,7 @@ function bindEvents() {
   // Кнопки с id
   $('#btn-new-chat')?.addEventListener('click', () => newChat());
   $('#btn-settings')?.addEventListener('click', () => openSettings(settingsState.tab || 'providers'));
+  $('#btn-theme-toggle')?.addEventListener('click', toggleTheme);
   $('#btn-sidebar')?.addEventListener('click', openSidebar);
   $('#btn-sidebar-close')?.addEventListener('click', closeSidebar);
   $('#sidebar-backdrop')?.addEventListener('click', closeSidebar);
