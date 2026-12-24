@@ -1,0 +1,13 @@
+{
+  "appId": "ru.nexus.ai",
+  "appName": "Nexus AI",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0b0e14"
+  }
+}

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <meta name="theme-color" content="#0b0e14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Nexus AI</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236d7cff'/%3E%3Cstop offset='1' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M18 46V18l28 28V18' fill='none' stroke='white' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/vendor/hljs-github-dark.min.css" id="hljs-theme">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="sidebar-head">
+        <div class="brand">
+          <span class="brand-logo" data-icon="logo"></span>
+          <div class="brand-text"><strong>Nexus</strong><span>AI-клиент</span></div>
+        </div>
+        <button class="icon-btn mobile-only" id="btn-sidebar-close" data-icon="x" title="Закрыть"></button>
+      </div>
+      <button id="btn-new-chat" class="new-chat-btn"><span data-icon="plus"></span><span>Новый чат</span><kbd>Ctrl N</kbd></button>
+      <div class="sidebar-search">
+        <span data-icon="search"></span>
+        <input id="conv-search" type="search" placeholder="Поиск по чатам…" autocomplete="off">
+      </div>
+      <div id="conv-list" class="conv-list"></div>
+      <div class="sidebar-foot">
+        <button class="server-pill" id="server-pill" title="Состояние сервера">
+          <span class="dot ok" id="server-dot"></span>
+          <span id="server-pill-text">Сервер</span>
+        </button>
+        <button class="icon-btn" id="btn-settings" data-icon="settings" title="Настройки (Ctrl+,)"></button>
+      </div>
+    </aside>
+    <div id="sidebar-backdrop" class="backdrop hidden"></div>
+
+    <main id="main">
+      <header id="topbar">
+        <button class="icon-btn mobile-only" id="btn-sidebar" data-icon="menu" title="Чаты"></button>
+        <button id="btn-model" class="model-picker" title="Выбрать модель">
+          <span class="model-dot" id="model-dot"></span>
+          <span class="model-text"><span id="model-provider">Модель не выбрана</span><strong id="model-name">Выберите модель</strong></span>
+          <span data-icon="chevron-down"></span>
+        </button>
+        <button id="btn-tools-chip" class="chip" title="Активные инструменты">
+          <span data-icon="tool"></span><span id="tools-count">0</span>
+        </button>
+        <span class="topbar-title" id="topbar-title"></span>
+        <div class="topbar-spacer"></div>
+        <button class="icon-btn" id="btn-conv-settings" data-icon="sliders" title="Настройки чата"></button>
+        <button class="icon-btn" id="btn-terminal" data-icon="terminal" title="Терминал и инструменты"></button>
+        <button class="icon-btn hide-sm" id="btn-cmdk" data-icon="command" title="Командная палитра (Ctrl+K)"></button>
+      </header>
+
+      <section id="chat">
+        <div id="messages"></div>
+        <div id="empty-state">
+          <div class="empty-inner">
+            <div class="empty-logo" data-icon="logo"></div>
+            <h1>Чем помочь?</h1>
+            <p class="empty-sub">Один клиент для всех моделей, MCP-серверов, SSH-серверов и плагинов.</p>
+            <div class="suggestions" id="suggestions"></div>
+          </div>
+        </div>
+      </section>
+
+      <footer id="composer-wrap">
+        <div id="attachments" class="attachments hidden"></div>
+        <div id="composer">
+          <button class="icon-btn" id="btn-attach" data-icon="paperclip" title="Прикрепить файлы или изображения"></button>
+          <textarea id="input" rows="1" placeholder="Напишите сообщение…" autocomplete="off" spellcheck="false"></textarea>
+          <button class="icon-btn" id="btn-prompt-lib" title="Библиотека промптов"><span class="slash">/</span></button>
+          <button class="icon-btn" id="btn-send" title="Отправить (Enter)"><span id="send-icon" data-icon="send"></span></button>
+        </div>
+        <div class="composer-meta">
+          <span id="composer-hint">Enter — отправить · Shift+Enter — новая строка</span>
+          <label class="switch-label" title="Не спрашивать подтверждение перед запуском инструментов в этом чате">
+            <input type="checkbox" id="conv-autoapprove"><span class="switch"></span><span>Авто-подтверждение</span>
+          </label>
+        </div>
+        <input type="file" id="file-input" multiple hidden>
+      </footer>
+    </main>
+
+    <aside id="right-panel" aria-hidden="true">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab active" data-panel-tab="terminal"><span data-icon="terminal"></span>Терминал</button>
+          <button class="tab" data-panel-tab="tools"><span data-icon="tool"></span>Инструменты</button>
+        </div>
+        <button class="icon-btn" id="btn-panel-close" data-icon="x" title="Закрыть"></button>
+      </div>
+      <div id="panel-terminal" class="panel-body">
+        <div class="terminal-bar">
+          <select id="term-server" title="SSH-сервер"></select>
+          <button class="btn primary sm" id="btn-term-connect"><span data-icon="plug"></span><span id="term-connect-label">Подключить</span></button>
+          <button class="btn ghost sm" id="btn-term-clear" title="Очистить терминал"><span data-icon="erase"></span></button>
+        </div>
+        <div id="terminal-wrap"><div id="terminal-container"></div></div>
+        <div id="term-status" class="term-status">Выберите SSH-сервер и нажмите «Подключить».</div>
+      </div>
+      <div id="panel-tools" class="panel-body hidden">
+        <div id="tools-panel-content"></div>
+      </div>
+    </aside>
+    <div id="panel-backdrop" class="backdrop hidden"></div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="popover-root"></div>
+  <div id="toasts"></div>
+  <div id="drop-overlay" class="hidden"><div class="drop-box"><span data-icon="paperclip"></span><strong>Отпустите файлы, чтобы прикрепить</strong></div></div>
+
+  <div id="server-screen" class="hidden">
+    <div class="server-card">
+      <div class="empty-logo" data-icon="logo"></div>
+      <h1>Подключение к серверу Nexus</h1>
+      <p class="muted">Мобильное приложение — это клиент. Укажите адрес сервера Nexus, запущенного на компьютере, сервере или в Termux (например, <code>http://192.168.1.10:8787</code>).</p>
+      <label class="field"><span>Адрес сервера</span><input id="server-url-input" type="url" placeholder="http://192.168.1.10:8787" autocomplete="off" autocapitalize="off"></label>
+      <label class="field"><span>Ключ доступа <em>(если задан в настройках сервера)</em></span><input id="server-token-input" type="password" placeholder="Необязательно" autocomplete="off"></label>
+      <div id="server-screen-error" class="form-error hidden"></div>
+      <button class="btn primary block" id="btn-server-connect">Подключиться</button>
+      <p class="hint">Запуск сервера: <code>cd nexus-ai &amp;&amp; npm start</code>. Убедитесь, что телефон и компьютер в одной сети.</p>
+    </div>
+  </div>
+
+  <script src="/vendor/purify.min.js"></script>
+  <script src="/vendor/highlight.min.js"></script>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/xterm-addon-fit.js"></script>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

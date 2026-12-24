@@ -1,0 +1,3093 @@
+// Nexus AI — клиент. Работает и в браузере (same-origin), и в APK (подключение к серверу Nexus по URL).
+import { marked } from '/vendor/marked.esm.js';
+
+/* ============================================================
+ *  Иконки
+ * ============================================================ */
+const ICONS = {
+  logo: '<path d="M5 19V5l14 14V5"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+  command: '<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>',
+  send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" stroke="none"/>',
+  paperclip: '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>',
+  refresh: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
+  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  'chevron-down': '<polyline points="6 9 12 15 18 9"/>',
+  'chevron-right': '<polyline points="9 18 15 12 9 6"/>',
+  'arrow-left': '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+  tool: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  server: '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/>',
+  puzzle: '<path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  sparkles: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/>',
+  moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+  menu: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
+  eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+  key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+  info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>',
+  loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  erase: '<path d="M20 20H7L3 16a2 2 0 0 1 0-2.83l9.17-9.17a2 2 0 0 1 2.83 0l6 6a2 2 0 0 1 0 2.83L13 20"/><line x1="8" y1="20" x2="18" y2="10"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+};
+
+function icon(name, cls = '') {
+  const body = ICONS[name] || ICONS.info;
+  return `<svg class="${cls}" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+}
+function hydrateIcons(root = document) {
+  root.querySelectorAll('[data-icon]:not([data-icon-done])').forEach((el) => {
+    el.innerHTML = icon(el.dataset.icon);
+    el.dataset.iconDone = '1';
+  });
+}
+
+/* ============================================================
+ *  Утилиты
+ * ============================================================ */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const KEEP = '__KEEP__';
+const CLEAR = '__CLEAR__';
+const SECRET_MASK = '••••••••';
+const uid = () => Math.random().toString(36).slice(2, 10);
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function fmtDur(ms) {
+  if (ms == null) return '';
+  if (ms < 1000) return `${ms} мс`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} с`;
+  return `${Math.floor(ms / 60000)} мин ${Math.round((ms % 60000) / 1000)} с`;
+}
+function relTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const yest = new Date(now); yest.setDate(now.getDate() - 1);
+  if (d.toDateString() === yest.toDateString()) return 'вчера';
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: '2-digit' });
+}
+function prettyArgs(a) {
+  if (a === undefined || a === null) return '{}';
+  if (typeof a === 'string') { try { return JSON.stringify(JSON.parse(a), null, 2); } catch { return a; } }
+  try { return JSON.stringify(a, null, 2); } catch { return String(a); }
+}
+function normalizeServerUrl(v) {
+  let s = String(v || '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+  return s.replace(/\/+$/, '');
+}
+function isNativePlatform() {
+  try { return Boolean(window.Capacitor?.isNativePlatform?.()); } catch { return false; }
+}
+function downloadText(name, text, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 500);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ============================================================
+ *  Состояние
+ * ============================================================ */
+const state = {
+  serverBase: localStorage.getItem('nexus.serverUrl') || '',
+  token: localStorage.getItem('nexus.token') || '',
+  data: null,
+  tools: [],
+  conversations: [],
+  current: null,
+  currentModel: null,
+  streaming: false,
+  abortController: null,
+  abortRequested: false,
+  live: null, // { segments: [], draft: {...} }
+  approvals: [],
+  activeApproval: null,
+  popover: null,
+  pendingAttachments: [],
+  codeStore: new Map(),
+  ui: { openTools: new Set(), closedTools: new Set() },
+  stickBottom: true,
+  term: null, fit: null, termWs: null, termConnected: false, termServerId: null, termSelected: null, termDecoder: null,
+  search: '',
+  connected: false,
+};
+
+/* ============================================================
+ *  API и подключение к серверу
+ * ============================================================ */
+function apiUrl(p) { return (state.serverBase || '') + p; }
+
+async function api(path, { method = 'GET', body, signal, timeoutMs = 30000 } = {}) {
+  const headers = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (state.token) headers['X-Access-Token'] = state.token;
+  const ctrl = signal ? null : new AbortController();
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(apiUrl(path), { method, headers, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined, signal: signal || ctrl?.signal });
+  } catch (e) {
+    if (timer) clearTimeout(timer);
+    if (e.name === 'AbortError') throw new Error('Сервер не ответил вовремя');
+    throw new Error('Нет связи с сервером Nexus. Проверьте адрес сервера и сеть.');
+  }
+  if (timer) clearTimeout(timer);
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* not json */ }
+  if (res.status === 401) {
+    const err = new Error(json?.error || 'Требуется ключ доступа');
+    err.authRequired = true;
+    throw err;
+  }
+  if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+  return json;
+}
+
+function showServerScreen(errorMsg) {
+  const scr = $('#server-screen');
+  scr.classList.remove('hidden');
+  const urlInput = $('#server-url-input');
+  const tokInput = $('#server-token-input');
+  if (!urlInput.value) urlInput.value = state.serverBase || (isNativePlatform() ? '' : location.origin);
+  tokInput.value = state.token || '';
+  const errEl = $('#server-screen-error');
+  if (errorMsg) { errEl.textContent = errorMsg; errEl.classList.remove('hidden'); } else errEl.classList.add('hidden');
+}
+function hideServerScreen() { $('#server-screen').classList.add('hidden'); }
+
+function updateServerPill(ok) {
+  const dot = $('#server-dot');
+  const text = $('#server-pill-text');
+  dot.className = 'dot ' + (ok ? 'ok' : 'err');
+  const label = state.serverBase ? state.serverBase.replace(/^https?:\/\//i, '') : (location.host || 'локальный сервер');
+  text.textContent = ok ? label : `${label} — нет связи`;
+}
+
+async function refreshState() {
+  const [st, tl] = await Promise.all([api('/api/state'), api('/api/tools')]);
+  state.data = st;
+  state.tools = tl.tools || [];
+  state.connected = true;
+  updateServerPill(true);
+  renderModelsButton();
+  renderToolsChip();
+  renderToolsPanel();
+  populateTermSelect();
+  updateConvAutoApprove();
+  hydrateIcons();
+}
+
+async function connectAndLoad() {
+  await api('/api/health', { timeoutMs: 8000 });
+  await refreshState();
+  await loadConversations();
+  hideServerScreen();
+  // тема с сервера (если ещё не задана локально)
+  if (state.data.settings?.theme && !localStorage.getItem('nexus.theme')) applyTheme(state.data.settings.theme);
+  if (state.current && state.conversations.some((c) => c.id === state.current.id)) {
+    await openConversation(state.current.id);
+    return;
+  }
+  const last = localStorage.getItem('nexus.lastConv');
+  const target = state.conversations.find((c) => c.id === last) || state.conversations[0];
+  if (target) await openConversation(target.id);
+  else await newChat();
+}
+
+/* ============================================================
+ *  Тема
+ * ============================================================ */
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  const link = $('#hljs-theme');
+  if (link) link.href = t === 'light' ? '/vendor/hljs-github.min.css' : '/vendor/hljs-github-dark.min.css';
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', t === 'light' ? '#f5f6fa' : '#0b0e14');
+  try { localStorage.setItem('nexus.theme', t); } catch { /* ignore */ }
+}
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  applyTheme(next);
+  const s = state.data?.settings;
+  if (s) { s.theme = next; api('/api/settings', { method: 'PATCH', body: JSON.stringify({ theme: next }) }).catch(() => {}); }
+  toast(next === 'light' ? 'Светлая тема' : 'Тёмная тема', 'ok', 1500);
+}
+
+/* ============================================================
+ *  Markdown и обогащение контента (код, кнопки)
+ * ============================================================ */
+function renderMarkdown(text) {
+  try {
+    const html = marked.parse(String(text ?? ''), { gfm: true, breaks: true });
+    return DOMPurify.sanitize(html, { ADD_ATTR: ['target'] });
+  } catch {
+    return `<p>${esc(text)}</p>`;
+  }
+}
+
+let codeSeq = 0;
+function enhanceRich(root) {
+  root.querySelectorAll('pre > code').forEach((code) => {
+    const pre = code.parentElement;
+    if (!pre || pre.parentElement?.classList.contains('code-block')) return;
+    const cls = code.className || '';
+    const m = /(?:language|lang)-([\w+#.-]+)/i.exec(cls);
+    let lang = (m ? m[1] : '').toLowerCase();
+    if (lang === 'sh') lang = 'bash';
+    const raw = code.textContent || '';
+    try {
+      if (window.hljs) {
+        if (lang && hljs.getLanguage(lang)) { code.classList.add(`language-${lang}`); hljs.highlightElement(code); }
+        else if (lang === 'text' || lang === 'plaintext') { /* без подсветки */ }
+        else if (raw.length < 30000) hljs.highlightElement(code);
+      }
+    } catch { /* игнорируем ошибки подсветки */ }
+    const id = 'c' + (++codeSeq);
+    const canPreview = ['html', 'htm', 'svg'].includes(lang);
+    state.codeStore.set(id, { lang, code: raw });
+    const wrap = document.createElement('div');
+    wrap.className = 'code-block';
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    head.innerHTML = `<span class="code-lang">${esc(lang || 'код')}</span><div class="code-actions">` +
+      (canPreview ? `<button data-action="preview-code" data-code-id="${id}" title="Открыть предпросмотр">${icon('eye')}Просмотр</button>` : '') +
+      `<button data-action="copy-code" data-code-id="${id}" title="Скопировать код">${icon('copy')}Копировать</button></div>`;
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(head);
+    wrap.appendChild(pre);
+  });
+  root.querySelectorAll('.md a[href]').forEach((a) => {
+    const href = a.getAttribute('href') || '';
+    if (/^https?:\/\//i.test(href) || href.startsWith('mailto:')) {
+      a.target = '_blank'; a.rel = 'noopener noreferrer';
+    }
+  });
+}
+
+/* ============================================================
+ *  Тосты и простые модалки
+ * ============================================================ */
+function toast(message, type = 'info', ms = 3500) {
+  const box = $('#toasts');
+  if (!box) return;
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  const ic = type === 'ok' ? 'check' : type === 'err' ? 'alert' : type === 'warn' ? 'alert' : 'info';
+  el.innerHTML = `${icon(ic)}<div>${esc(message)}</div>`;
+  box.appendChild(el);
+  while (box.children.length > 4) box.firstElementChild.remove();
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 250); }, ms);
+}
+
+function closeTopModal(overlay) {
+  if (!overlay) return;
+  if (overlay.id === 'settings-overlay') return closeSettings();
+  if (overlay.id === 'approval-overlay') return; // требует решения
+  if (overlay.id === 'cmdk-overlay') { closeCommandPalette(); return; }
+  overlay.remove();
+  hydrateIcons(document);
+}
+
+function openImageModal(src) {
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `<div class="modal-card" style="width:auto;max-width:94vw;background:transparent;border:none;box-shadow:none"><img src="${esc(src)}" style="max-width:92vw;max-height:88dvh;border-radius:14px;box-shadow:var(--shadow)" alt=""></div>`;
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay || e.target.tagName === 'IMG') overlay.remove(); });
+  $('#modal-root').appendChild(overlay);
+}
+
+function openPreview(id) {
+  const item = state.codeStore.get(id);
+  if (!item) return;
+  const { lang, code } = item;
+  let doc;
+  if (lang === 'svg') {
+    doc = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;height:100%;display:flex;align-items:center;justify-content:center;background:#fff}svg{max-width:92vw;max-height:92vh}</style></head><body>${code}</body></html>`;
+  } else if (/<html[\s>]/i.test(code)) {
+    doc = code;
+  } else {
+    doc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:18px;color:#111;background:#fff}</style></head><body>${code}</body></html>`;
+  }
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay';
+  overlay.innerHTML = `<div class="modal-card preview-modal">
+    <div class="modal-head"><span data-icon="eye"></span><h3>Предпросмотр</h3>
+      <button class="btn sm" data-action="preview-download" data-code-id="${id}">${icon('download')}Скачать</button>
+      <button class="btn sm" data-action="copy-code" data-code-id="${id}">${icon('copy')}Код</button>
+      <button class="icon-btn" data-action="close-modal">${icon('x')}</button></div>
+    <iframe class="preview-frame" sandbox="allow-scripts allow-modals allow-forms allow-popups" srcdoc="${esc(doc)}"></iframe>
+  </div>`;
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) overlay.remove(); });
+  $('#modal-root').appendChild(overlay);
+  hydrateIcons(overlay);
+}
+
+/* ============================================================
+ *  Поповеры
+ * ============================================================ */
+function closePopover() {
+  if (!state.popover) return;
+  try { state.popover.el.remove(); } catch { /* ignore */ }
+  const anchor = state.popover.anchor;
+  if (anchor) anchor.classList.remove('active');
+  state.popover = null;
+}
+function showPopover(el, anchor, { type = '', align = 'left' } = {}) {
+  closePopover();
+  const root = $('#popover-root');
+  root.innerHTML = '';
+  root.appendChild(el);
+  const rect = anchor.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight;
+  if (vw < 600) {
+    el.style.left = '10px';
+    el.style.width = 'calc(100vw - 20px)';
+  } else {
+    const w = el.offsetWidth || 360;
+    let left = align === 'right' ? rect.right - w : rect.left;
+    left = Math.max(10, Math.min(left, vw - w - 10));
+    el.style.left = left + 'px';
+  }
+  el.style.top = Math.max(8, rect.bottom + 8) + 'px';
+  const maxH = Math.max(220, vh - rect.bottom - 24);
+  el.style.maxHeight = maxH + 'px';
+  anchor.classList.add('active');
+  state.popover = { el, anchor, type };
+}
+
+/* ============================================================
+ *  Отрисовка сообщений
+ * ============================================================ */
+const TOOL_STATUS = {
+  pending: { label: 'Подготовка', icon: 'loader', spin: true, cls: '' },
+  awaiting: { label: 'Нужно подтверждение', icon: 'lock', cls: 'awaiting' },
+  running: { label: 'Выполняется', icon: 'loader', spin: true, cls: '' },
+  ok: { label: 'Готово', icon: 'check', cls: 'ok' },
+  error: { label: 'Ошибка', icon: 'alert', cls: 'error' },
+  denied: { label: 'Отклонено', icon: 'x', cls: 'denied' },
+  skipped: { label: 'Не выполнено', icon: 'x', cls: 'denied' },
+};
+const TOOL_SRC_ICON = { ssh: 'terminal', mcp: 'plug', plugin: 'puzzle', unknown: 'tool' };
+
+function forceOpenTool(id) {
+  state.ui.openTools.add(id);
+  state.ui.closedTools.delete(id);
+}
+
+function toolCallsHtml(tools) {
+  return `<div class="tool-calls">${tools.map((tc) => {
+    const status = TOOL_STATUS[tc.status] ? tc.status : 'ok';
+    const st = TOOL_STATUS[status];
+    const open = status === 'awaiting' ? !state.ui.closedTools.has(tc.id) : state.ui.openTools.has(tc.id);
+    const src = TOOL_SRC_ICON[tc.source] ? tc.source : 'plugin';
+    const cls = [status === 'awaiting' ? 'awaiting' : '', (status === 'error' || status === 'denied') ? 'error' : '', open ? 'open' : ''].join(' ');
+    const argsText = prettyArgs(tc.arguments);
+    const stateIcon = st.spin ? `<span class="spin" style="display:inline-flex">${icon(st.icon)}</span>` : icon(st.icon);
+    return `<div class="tool-card ${cls}" data-tool-id="${esc(tc.id)}">
+      <div class="tool-head" data-action="toggle-tool" data-tool-id="${esc(tc.id)}">
+        <span class="tool-ic ${src}">${icon(TOOL_SRC_ICON[src])}</span>
+        <span class="tool-titles"><span class="tool-title">${esc(tc.title || tc.name || 'Инструмент')}</span><span class="tool-name">${esc(tc.name || '')}</span></span>
+        <span class="tool-state ${st.cls}">${stateIcon}${st.label}${status === 'ok' && tc.durationMs ? ` · ${fmtDur(tc.durationMs)}` : ''}</span>
+        ${icon('chevron-right', 'tool-caret')}
+      </div>
+      <div class="tool-details">
+        <div><div class="tool-section-title">Аргументы</div><pre class="tool-pre">${esc(argsText)}</pre></div>
+        ${tc.result !== undefined && tc.result !== null ? `<div><div class="tool-section-title">Результат</div><pre class="tool-pre">${esc(tc.result)}</pre></div>` : ''}
+        ${tc.description && status === 'awaiting' ? `<div class="tool-desc">${esc(tc.description)}</div>` : ''}
+      </div>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+function normalizeRender(messages) {
+  const items = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === 'user') { items.push({ kind: 'user', msg: m, index: i }); continue; }
+    if (m.role === 'assistant') {
+      const toolMap = new Map();
+      let j = i + 1;
+      while (j < messages.length && messages[j].role === 'tool') { toolMap.set(messages[j].toolCallId, messages[j]); j++; }
+      const tools = (m.toolCalls || []).map((tc) => {
+        const t = toolMap.get(tc.id);
+        return { ...tc, result: t?.content, isError: t?.isError, status: t ? (t.status || (t.isError ? 'error' : 'ok')) : (tc.result !== undefined ? tc.status : 'skipped'), durationMs: t?.durationMs };
+      });
+      items.push({ kind: 'assistant', msg: m, tools, index: i });
+      i = j - 1;
+    }
+  }
+  return items;
+}
+
+function userMsgHtml(m, index) {
+  const imgs = (m.images || []).filter((im) => /^data:image\//.test(im.dataUrl || '')).map((im) => `<img src="${esc(im.dataUrl)}" alt="${esc(im.name || 'изображение')}" data-action="zoom-image">`).join('');
+  return `<div class="msg user" data-index="${index}">
+    <div class="msg-body">
+      <div class="bubble">${imgs ? `<div class="bubble-images">${imgs}</div>` : ''}<div class="bubble-text">${esc(m.content || '')}</div></div>
+      <div class="msg-actions">
+        <button class="act-btn" data-action="copy-msg" data-index="${index}" title="Скопировать">${icon('copy')}</button>
+        <button class="act-btn" data-action="edit-msg" data-index="${index}" title="Изменить и отправить заново">${icon('edit')}Изменить</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, live = false, index = -1, canRegenerate = false }) {
+  const model = msg.model || (live ? state.currentModel : null);
+  const modelLabel = model?.modelId || '';
+  const showReasoning = state.data?.settings?.showReasoning !== false;
+  const hasReasoning = showReasoning && Boolean(msg.reasoning);
+  const reasoningOpen = streaming && hasReasoning;
+  let h = `<div class="msg assistant ${msg.error ? 'error' : ''} ${draft ? 'draft' : ''}" data-id="${esc(msg.id || '')}">`;
+  h += `<div class="avatar">${icon('logo')}</div><div class="msg-body">`;
+  h += `<div class="msg-head"><strong>Nexus</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
+  if (msg.aborted) h += '<span class="badge amber">остановлено</span>';
+  if (live && tools.some((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending')) h += '<span class="badge accent">агент</span>';
+  h += '</div>';
+  if (hasReasoning) {
+    h += `<div class="reasoning ${reasoningOpen ? 'open' : ''} ${streaming ? 'streaming' : ''}"><button class="reasoning-toggle" data-action="toggle-reasoning">${icon('chevron-right')}<span class="r-label">Размышления</span></button><div class="reasoning-body">${esc(msg.reasoning)}</div></div>`;
+  }
+  if (msg.content) h += `<div class="md ${streaming ? 'stream-cursor' : ''}">${renderMarkdown(msg.content)}</div>`;
+  if (tools.length) h += toolCallsHtml(tools);
+  if (streaming && !msg.content && !hasReasoning && !tools.length) h += '<div class="typing-dots"><i></i><i></i><i></i></div>';
+  if (msg.error) h += `<div class="msg-error">${icon('alert')}<div><strong>Ошибка</strong><br>${esc(msg.error)}</div></div>`;
+  if (!draft && !live) {
+    const usage = msg.usage ? `${msg.usage.promptTokens || 0} → ${msg.usage.completionTokens || 0} ток.` : '';
+    h += `<div class="msg-actions">
+      ${msg.content ? `<button class="act-btn" data-action="copy-msg" data-index="${index}" title="Скопировать ответ">${icon('copy')}Копировать</button>` : ''}
+      ${canRegenerate ? `<button class="act-btn" data-action="regenerate" title="Сгенерировать ответ заново">${icon('refresh')}Заново</button>` : ''}
+      ${usage ? `<span class="usage">${usage}</span>` : ''}
+    </div>`;
+  }
+  h += '</div></div>';
+  return h;
+}
+
+function renderMessages(opts = {}) {
+  const box = $('#messages');
+  if (!box) return;
+  const conv = state.current;
+  const msgs = conv?.messages || [];
+  const normalized = normalizeRender(msgs);
+  let lastAssistantIndex = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'assistant') { lastAssistantIndex = i; break; }
+  let html = '';
+  for (const item of normalized) {
+    if (item.kind === 'user') html += userMsgHtml(item.msg, item.index);
+    else html += assistantMsgHtml({ msg: item.msg, tools: item.tools, index: item.index, canRegenerate: item.index === lastAssistantIndex && !state.streaming });
+  }
+  let liveVisible = false;
+  if (state.live) {
+    for (const seg of state.live.segments) {
+      liveVisible = true;
+      html += assistantMsgHtml({ msg: seg, tools: msgTools(seg.toolCalls), streaming: false, live: true });
+    }
+    const d = state.live.draft;
+    if (d) {
+      liveVisible = true;
+      html += assistantMsgHtml({ msg: d, tools: d.toolCalls || [], streaming: true, draft: true, live: true });
+    }
+  }
+  box.innerHTML = html;
+  enhanceRich(box);
+  const hasContent = normalized.length > 0 || liveVisible;
+  $('#empty-state').classList.toggle('hidden', hasContent);
+  if (opts.forceScroll || state.stickBottom) {
+    box.scrollTop = box.scrollHeight;
+    state.stickBottom = true;
+  }
+  updateTitle();
+}
+
+// draft.toolCalls уже содержит поля результата (result/status/...), эта функция — просто копия для единообразия
+function msgTools(toolCalls) { return toolCalls || []; }
+
+function scrollToBottom(force = false) {
+  const box = $('#messages');
+  if (!box) return;
+  if (force || state.stickBottom) box.scrollTop = box.scrollHeight;
+}
+
+function updateTitle() {
+  const t = state.current?.title;
+  const show = t && t !== 'Новый чат' ? t : '';
+  const el = $('#topbar-title');
+  if (el) el.textContent = show;
+  document.title = show ? `${show} — Nexus AI` : 'Nexus AI';
+}
+
+function updateConvAutoApprove() {
+  const cb = $('#conv-autoapprove');
+  if (!cb) return;
+  const conv = state.current;
+  const s = state.data?.settings || {};
+  cb.checked = conv ? (conv.autoApprove === true || (conv.autoApprove == null && s.autoApproveTools === true)) : false;
+}
+
+/* ============================================================
+ *  Модели
+ * ============================================================ */
+function findModel(model) {
+  if (!model || !model.providerId || !model.modelId || !state.data) return null;
+  const provider = state.data.providers.find((p) => p.id === model.providerId);
+  if (!provider) return null;
+  const modelMeta = (provider.models || []).find((m) => m.id === model.modelId);
+  if (!modelMeta) return null;
+  return { provider, model: { providerId: model.providerId, modelId: model.modelId }, modelMeta };
+}
+
+function autoPickModel(preferred) {
+  const valid = (m) => (m && m.providerId && m.modelId && findModel(m) ? { providerId: m.providerId, modelId: m.modelId } : null);
+  let m = valid(preferred);
+  if (m) return m;
+  try { m = valid(JSON.parse(localStorage.getItem('nexus.lastModel') || 'null')); } catch { /* ignore */ }
+  if (m) return m;
+  m = valid(state.current?.model);
+  if (m) return m;
+  return pickDefaultModel();
+}
+
+function pickDefaultModel() {
+  const providers = (state.data?.providers || []).filter((p) => p.enabled !== false);
+  const ready = providers.find((p) => (p.type === 'ollama' || p.hasKey) && (p.models || []).length) || providers.find((p) => (p.models || []).length);
+  if (!ready) return null;
+  const m = ready.models.find((x) => /gpt-4o(?!-mini)|claude.*sonnet|deepseek-chat|gemini.*pro|llama3|qwen/i.test(x.id)) || ready.models[0];
+  return { providerId: ready.id, modelId: m.id };
+}
+
+function ensureModel() {
+  if (findModel(state.currentModel)) return;
+  state.currentModel = autoPickModel(state.current?.model) || pickDefaultModel();
+}
+
+function renderModelsButton() {
+  const info = findModel(state.currentModel);
+  const provEl = $('#model-provider'), nameEl = $('#model-name'), dot = $('#model-dot');
+  if (!provEl) return;
+  if (info) {
+    provEl.textContent = info.provider.name || info.provider.id;
+    nameEl.textContent = info.modelMeta.name || info.modelMeta.id;
+    const ready = info.provider.type === 'ollama' || info.provider.hasKey;
+    dot.className = 'model-dot' + (ready ? ' ok' : '');
+    $('#btn-model').title = `Модель: ${info.provider.name} / ${info.modelMeta.id}. Нажмите, чтобы сменить`;
+  } else {
+    provEl.textContent = 'Модель не выбрана';
+    nameEl.textContent = 'Выберите модель';
+    dot.className = 'model-dot';
+  }
+}
+
+async function chooseModel(providerId, modelId) {
+  closePopover();
+  const info = findModel({ providerId, modelId });
+  if (!info) { toast('Модель недоступна', 'warn'); return; }
+  state.currentModel = { providerId, modelId };
+  try { localStorage.setItem('nexus.lastModel', JSON.stringify(state.currentModel)); } catch { /* ignore */ }
+  renderModelsButton();
+  if (state.current) {
+    state.current.model = state.currentModel;
+    try { await api(`/api/conversations/${state.current.id}`, { method: 'PATCH', body: JSON.stringify({ model: state.currentModel }) }); } catch { /* не критично */ }
+    updateConvSummary();
+  }
+  toast(`Модель: ${info.modelMeta.name || info.modelMeta.id}`, 'ok', 1600);
+}
+
+function modelListHtml(q) {
+  if (!state.data) return '';
+  const providers = state.data.providers.filter((p) => p.enabled !== false);
+  let shown = 0, total = 0, html = '';
+  const MAX = 80;
+  for (const p of providers) {
+    const models = (p.models || []).filter((m) => !q || m.id.toLowerCase().includes(q) || (m.name || '').toLowerCase().includes(q) || (p.name || '').toLowerCase().includes(q));
+    total += models.length;
+    const needKey = p.type !== 'ollama' && !p.hasKey;
+    let body = '';
+    if (!p.models?.length) {
+      body = '<div class="pop-empty" style="padding:8px 10px;text-align:left">Модели не загружены. Откройте настройки провайдера и нажмите «Проверить и загрузить модели».</div>';
+    } else if (!models.length) {
+      continue;
+    } else {
+      const slice = models.slice(0, Math.max(0, MAX - shown));
+      for (const m of slice) {
+        const sel = state.currentModel?.providerId === p.id && state.currentModel?.modelId === m.id;
+        body += `<button class="pop-item ${sel ? 'selected' : ''}" data-action="select-model" data-provider="${esc(p.id)}" data-model="${esc(m.id)}">
+          <span class="pi-name">${esc(m.name || m.id)}${m.name && m.name !== m.id ? ` <span class="pi-custom">${esc(m.id)}</span>` : ''}</span>
+          ${sel ? icon('check', 'pi-ic') : ''}
+        </button>`;
+        shown += 1;
+      }
+    }
+    html += `<div class="pop-group"><span class="dot ${needKey ? '' : 'ok'}"></span>${esc(p.name || p.id)}${needKey ? '<span class="badge amber" style="margin-left:auto">нет ключа</span>' : ''}</div>${body}`;
+  }
+  if (!providers.length) return '<div class="pop-empty">Нет включённых провайдеров.<br>Добавьте провайдера в настройках.</div>';
+  if (!html) return '<div class="pop-empty">Ничего не найдено</div>';
+  if (total > shown) html += `<div class="pop-empty">Показано ${shown} из ${total} — уточните поиск</div>`;
+  return html;
+}
+
+function toggleModelPopover() {
+  if (state.popover?.type === 'model') { closePopover(); return; }
+  const anchor = $('#btn-model');
+  const el = document.createElement('div');
+  el.className = 'popover model-pop';
+  el.innerHTML = `<div class="pop-search">${icon('search')}<input id="model-search" placeholder="Поиск модели или провайдера…" autocomplete="off" spellcheck="false"></div>
+    <div class="pop-list" id="model-list"></div>
+    <div class="pop-foot"><button class="btn sm" data-action="open-model-settings">${icon('settings')}Настроить провайдеров</button><button class="btn sm ghost" data-action="refresh-all-models">${icon('refresh')}Обновить модели</button></div>`;
+  showPopover(el, anchor, { type: 'model' });
+  const listEl = el.querySelector('#model-list');
+  const searchEl = el.querySelector('#model-search');
+  const render = () => { listEl.innerHTML = modelListHtml(searchEl.value.trim().toLowerCase()); };
+  searchEl.addEventListener('input', render);
+  searchEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); const first = listEl.querySelector('.pop-item'); if (first) first.click(); }
+  });
+  render();
+  setTimeout(() => searchEl.focus(), 40);
+}
+
+async function refreshAllModels(btn) {
+  setBusy(btn, true);
+  const providers = (state.data?.providers || []).filter((p) => p.enabled !== false && (p.type === 'ollama' || p.hasKey));
+  let ok = 0; const errors = [];
+  for (const p of providers) {
+    try { const r = await api(`/api/providers/${p.id}/models/refresh`, { method: 'POST', timeoutMs: 40000 }); if (r.ok) ok += 1; } catch (e) { errors.push(`${p.name}: ${e.message}`); }
+  }
+  try { await refreshState(); } catch { /* ignore */ }
+  if (btn.isConnected) setBusy(btn, false);
+  const listEl = $('#model-list');
+  if (listEl) listEl.innerHTML = modelListHtml($('#model-search')?.value.trim().toLowerCase() || '');
+  if (ok) toast(`Список моделей обновлён у ${ok} провайдер(ов)`, 'ok');
+  if (errors.length) toast(errors[0], 'err', 6000);
+}
+
+/* ============================================================
+ *  Диалоги (список и операции)
+ * ============================================================ */
+async function loadConversations() {
+  try {
+    const { conversations } = await api('/api/conversations');
+    state.conversations = conversations || [];
+    renderConvList();
+  } catch (e) { console.error(e); }
+}
+
+function renderConvList() {
+  const box = $('#conv-list');
+  if (!box) return;
+  const q = state.search.trim().toLowerCase();
+  const list = state.conversations.filter((c) => !q || (c.title || '').toLowerCase().includes(q) || (c.preview || '').toLowerCase().includes(q));
+  if (!list.length) {
+    box.innerHTML = `<div class="conv-empty">${state.conversations.length ? 'Ничего не найдено' : 'Пока нет чатов.<br>Начните новый разговор!'}</div>`;
+    return;
+  }
+  const pinned = list.filter((c) => c.pinned), rest = list.filter((c) => !c.pinned);
+  const itemHtml = (c) => `<div class="conv-item ${state.current?.id === c.id ? 'active' : ''}" data-id="${esc(c.id)}" title="Двойной клик — переименовать">
+      <div class="conv-title-row">${c.pinned ? `<span class="conv-pin-ic">${icon('pin')}</span>` : ''}<span class="conv-title">${esc(c.title || 'Новый чат')}</span></div>
+      <span class="conv-preview">${esc(c.preview || 'Нет сообщений')}${c.preview ? ' · ' : ''}${esc(relTime(c.updatedAt))}</span>
+      <div class="conv-actions">
+        <button data-action="conv-pin" data-id="${esc(c.id)}" title="${c.pinned ? 'Открепить' : 'Закрепить'}">${icon('pin')}</button>
+        <button class="danger" data-action="conv-del" data-id="${esc(c.id)}" title="Удалить">${icon('trash')}</button>
+      </div>
+    </div>`;
+  box.innerHTML =
+    (pinned.length ? `<div class="conv-group">Закреплённые</div>${pinned.map(itemHtml).join('')}` : '') +
+    (rest.length ? `${pinned.length ? '<div class="conv-group">Чаты</div>' : ''}${rest.map(itemHtml).join('')}` : '');
+}
+
+function updateConvSummary() {
+  const c = state.current;
+  if (!c) return;
+  const entry = state.conversations.find((x) => x.id === c.id);
+  if (entry) {
+    entry.title = c.title || 'Новый чат';
+    entry.model = c.model || null;
+    entry.updatedAt = new Date().toISOString();
+    const last = [...(c.messages || [])].reverse().find((m) => m.role === 'user' || m.role === 'assistant');
+    entry.preview = last ? String(last.content || '').replace(/\s+/g, ' ').slice(0, 120) : '';
+    entry.messageCount = (c.messages || []).filter((m) => m.role === 'user' || m.role === 'assistant').length;
+    state.conversations.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (new Date(b.updatedAt) - new Date(a.updatedAt)));
+  }
+  renderConvList();
+}
+
+function renderAll() {
+  ensureModel();
+  renderModelsButton();
+  updateTitle();
+  renderMessages();
+  updateConvAutoApprove();
+  updateStreamingUI();
+}
+
+async function openConversation(id) {
+  if (state.streaming) await stopStreamAndWait();
+  closePopover(); clearApprovals(); closeSidebar();
+  try {
+    const { conversation } = await api(`/api/conversations/${id}`);
+    state.current = conversation;
+    state.live = null;
+    try { localStorage.setItem('nexus.lastConv', id); } catch { /* ignore */ }
+    if (findModel(conversation.model)) {
+      state.currentModel = { providerId: conversation.model.providerId, modelId: conversation.model.modelId };
+      try { localStorage.setItem('nexus.lastModel', JSON.stringify(state.currentModel)); } catch { /* ignore */ }
+    } else if (!findModel(state.currentModel)) {
+      state.currentModel = autoPickModel() || pickDefaultModel();
+    }
+    renderAll();
+    renderConvList();
+    state.stickBottom = true;
+    requestAnimationFrame(() => scrollToBottom(true));
+  } catch (e) {
+    toast('Не удалось открыть чат: ' + e.message, 'err');
+  }
+}
+
+async function newChat() {
+  if (state.streaming) await stopStreamAndWait();
+  closePopover(); closeSidebar();
+  if (state.current && (state.current.messages || []).length === 0) { $('#input')?.focus(); return; }
+  try {
+    ensureModel();
+    const { conversation } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ model: state.currentModel }) });
+    state.current = conversation;
+    state.live = null;
+    try { localStorage.setItem('nexus.lastConv', conversation.id); } catch { /* ignore */ }
+    state.conversations.unshift({ id: conversation.id, title: conversation.title, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt, model: conversation.model, pinned: false, messageCount: 0, preview: '' });
+    renderAll();
+    renderConvList();
+    $('#input')?.focus();
+  } catch (e) {
+    toast('Не удалось создать чат: ' + e.message, 'err');
+  }
+}
+
+async function deleteConversation(id) {
+  const c = state.conversations.find((x) => x.id === id) || (state.current?.id === id ? state.current : null);
+  if (!confirm(`Удалить чат «${c?.title || 'Новый чат'}»? Это действие необратимо.`)) return;
+  try {
+    if (state.current?.id === id && state.streaming) await stopStreamAndWait();
+    await api(`/api/conversations/${id}`, { method: 'DELETE' });
+    state.conversations = state.conversations.filter((x) => x.id !== id);
+    if (state.current?.id === id) {
+      state.current = null; state.live = null;
+      const next = state.conversations[0];
+      if (next) await openConversation(next.id); else await newChat();
+    } else renderConvList();
+    toast('Чат удалён', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function togglePin(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  const pinned = !c.pinned;
+  try {
+    await api(`/api/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ pinned }) });
+    c.pinned = pinned;
+    state.conversations.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (new Date(b.updatedAt) - new Date(a.updatedAt)));
+    renderConvList();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function renameConversation(id) {
+  const c = state.conversations.find((x) => x.id === id) || (state.current?.id === id ? state.current : null);
+  if (!c) return;
+  const title = prompt('Название чата:', c.title || 'Новый чат');
+  if (title === null) return;
+  const clean = title.trim().slice(0, 120) || 'Новый чат';
+  try {
+    await api(`/api/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ title: clean }) });
+    if (state.current?.id === id) { state.current.title = clean; updateTitle(); }
+    const entry = state.conversations.find((x) => x.id === id);
+    if (entry) entry.title = clean;
+    renderConvList();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ============================================================
+ *  Пустой экран и подсказки
+ * ============================================================ */
+const SUGGESTIONS = [
+  { icon: 'sparkles', title: 'Придумай идеи', sub: '5 нестандартных идей на вечер', text: 'Предложи 5 нестандартных идей для проекта, который можно сделать за один вечер. Для каждой — краткое описание и первый шаг.' },
+  { icon: 'server', title: 'Проверь SSH-сервер', sub: 'диагностика через агента', text: 'Проверь мои SSH-серверы: покажи их список, затем на первом доступном посмотри имя хоста, свободное место на диске и загрузку CPU. Расскажи кратко, всё ли в порядке.' },
+  { icon: 'eye', title: 'Собери артефакт', sub: 'HTML-страница с предпросмотром', text: 'Напиши красивую одностраничную HTML-страницу «Карточка профиля» с аватаром, статистикой и плавной анимацией появления на чистом CSS. Верни полный HTML-код в одном блоке.' },
+  { icon: 'tool', title: 'Что ты умеешь?', sub: 'инструменты и возможности', text: 'Перечисли доступные тебе инструменты (SSH, MCP-серверы, плагины) и кратко объясни, какие задачи с их помощью можно решить.' },
+];
+function renderSuggestions() {
+  const box = $('#suggestions');
+  if (!box) return;
+  box.innerHTML = SUGGESTIONS.map((s, i) => `<button class="suggestion" data-action="suggest" data-idx="${i}"><span class="s-ic">${icon(s.icon)}</span><span><strong>${s.title}</strong><span class="s-sub">${s.sub}</span></span></button>`).join('');
+}
+function useSuggestion(idx) {
+  const s = SUGGESTIONS[idx];
+  if (!s) return;
+  const input = $('#input');
+  input.value = s.text;
+  autosizeInput();
+  closeSidebar();
+  input.focus();
+}
+
+/* ============================================================
+ *  Отправка сообщений и потоковая обработка
+ * ============================================================ */
+function setBusy(btn, busy) {
+  if (!btn) return;
+  btn.classList.toggle('busy', Boolean(busy));
+  if (busy) btn.disabled = true; else btn.disabled = false;
+}
+
+function emptyDraft() {
+  return { content: '', reasoning: '', toolCalls: [], streaming: true, model: state.currentModel ? { ...state.currentModel } : null, createdAt: new Date().toISOString() };
+}
+
+async function readSSE(res, onEvent) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        for (const line of block.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data) continue;
+          let ev;
+          try { ev = JSON.parse(data); } catch { continue; }
+          try { onEvent(ev); } catch (e) { console.error('SSE handler error', e); }
+        }
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+}
+
+function findLiveToolCall(id) {
+  if (!state.live) return null;
+  for (const seg of state.live.segments || []) {
+    const t = (seg.toolCalls || []).find((x) => x.id === id);
+    if (t) return t;
+  }
+  return (state.live.draft?.toolCalls || []).find((x) => x.id === id) || null;
+}
+
+let draftRaf = null;
+function scheduleDraftDelta() {
+  if (draftRaf) return;
+  draftRaf = requestAnimationFrame(() => {
+    draftRaf = null;
+    const d = state.live?.draft;
+    if (!d) return;
+    const msgEl = document.querySelector('.msg.draft');
+    const md = msgEl?.querySelector('.md');
+    if (!msgEl || !md) { if (state.live) renderMessages(); return; }
+    md.innerHTML = renderMarkdown(d.content);
+    enhanceRich(md);
+    const dots = msgEl.querySelector('.typing-dots');
+    if (dots) dots.remove();
+    scrollToBottom(false);
+  });
+}
+
+function updateDraftReasoning() {
+  const d = state.live?.draft;
+  if (!d) return;
+  const msgEl = document.querySelector('.msg.draft');
+  if (!msgEl) return;
+  const rb = msgEl.querySelector('.reasoning-body');
+  if (rb) rb.textContent = d.reasoning;
+  const dots = msgEl.querySelector('.typing-dots');
+  if (dots && (d.reasoning || d.content)) dots.remove();
+  scrollToBottom(false);
+}
+
+function handleChatEvent(ev) {
+  const convId = state.current?.id;
+  switch (ev.type) {
+    case 'start':
+      state.live = { segments: [], draft: emptyDraft() };
+      renderMessages();
+      scrollToBottom(true);
+      break;
+    case 'title':
+      if (state.current) {
+        state.current.title = ev.title || state.current.title;
+        updateTitle();
+      }
+      break;
+    case 'step': {
+      const live = state.live || (state.live = { segments: [], draft: null });
+      const d = live.draft;
+      if (d && (d.content || d.reasoning || d.toolCalls.length)) {
+        d.streaming = false;
+        live.segments.push(d);
+      }
+      live.draft = emptyDraft();
+      renderMessages();
+      scrollToBottom(false);
+      break;
+    }
+    case 'delta': {
+      if (!state.live) break;
+      const d = state.live.draft || (state.live.draft = emptyDraft());
+      d.content += ev.text || '';
+      scheduleDraftDelta();
+      break;
+    }
+    case 'reasoning': {
+      if (!state.live) break;
+      const d = state.live.draft || (state.live.draft = emptyDraft());
+      const first = !d.reasoning;
+      d.reasoning += ev.text || '';
+      if (first) { renderMessages(); scrollToBottom(false); } else updateDraftReasoning();
+      break;
+    }
+    case 'tool_call': {
+      if (!state.live) break;
+      const d = state.live.draft || (state.live.draft = emptyDraft());
+      d.toolCalls.push({ id: ev.toolCallId, name: ev.name, title: ev.title, source: ev.source, arguments: ev.arguments, status: 'pending', requiresApproval: Boolean(ev.requiresApproval) });
+      renderMessages();
+      scrollToBottom(false);
+      break;
+    }
+    case 'approval_request': {
+      const tc = findLiveToolCall(ev.toolCallId);
+      if (tc) { tc.status = 'awaiting'; tc.approvalId = ev.approvalId; tc.description = ev.description; state.ui.closedTools.delete(tc.id); }
+      enqueueApproval(ev);
+      renderMessages();
+      scrollToBottom(false);
+      break;
+    }
+    case 'approval_resolved': {
+      const tc = findLiveToolCall(ev.toolCallId);
+      if (tc && ev.decision) tc.decision = ev.decision;
+      break;
+    }
+    case 'tool_running': {
+      const tc = findLiveToolCall(ev.toolCallId);
+      if (tc) tc.status = 'running';
+      renderMessages();
+      scrollToBottom(false);
+      break;
+    }
+    case 'tool_result': {
+      const tc = findLiveToolCall(ev.toolCallId);
+      if (tc) {
+        tc.status = ev.status || (ev.isError ? 'error' : 'ok');
+        tc.result = ev.content;
+        tc.isError = Boolean(ev.isError);
+        tc.durationMs = ev.durationMs;
+        if (ev.isError) forceOpenTool(tc.id);
+      }
+      renderMessages();
+      scrollToBottom(false);
+      break;
+    }
+    case 'usage':
+      if (state.current && ev.total) state.current.usage = ev.total;
+      break;
+    case 'error':
+      toast('Ошибка: ' + (ev.message || 'неизвестная'), 'err', 7000);
+      break;
+    case 'aborted':
+      break;
+    case 'done':
+      break;
+    default:
+      break;
+  }
+}
+
+async function reloadCurrentConversation() {
+  const id = state.current?.id;
+  if (!id) return;
+  const { conversation } = await api(`/api/conversations/${id}`);
+  if (state.current?.id !== id) return;
+  state.current = conversation;
+  if (findModel(conversation.model)) state.currentModel = { providerId: conversation.model.providerId, modelId: conversation.model.modelId };
+  renderAll();
+  updateConvSummary();
+  requestAnimationFrame(() => scrollToBottom(false));
+}
+
+async function sendMessage(textOverride, { regenerate = false } = {}) {
+  if (state.streaming) return;
+  if (!state.current) await newChat();
+  const conv = state.current;
+  if (!conv) return;
+  ensureModel();
+  if (!findModel(state.currentModel)) {
+    toast('Сначала выберите модель (нужен провайдер с API-ключом и моделью)', 'warn', 4000);
+    toggleModelPopover();
+    return;
+  }
+  const input = $('#input');
+  const text = textOverride !== undefined && textOverride !== null ? String(textOverride) : input.value.trim();
+  const att = [...state.pendingAttachments];
+  if (!regenerate && !text && !att.length) return;
+
+  if (!regenerate && conv.messages.length === 0 && (!conv.title || conv.title === 'Новый чат') && text) {
+    const firstLine = text.split('\n')[0].replace(/\s+/g, ' ');
+    conv.title = firstLine.length > 60 ? firstLine.slice(0, 57) + '…' : firstLine;
+  }
+  const images = att.filter((a) => a.kind === 'image').map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
+  const attachments = att.filter((a) => a.kind === 'text').map((a) => ({ name: a.name, content: a.content }));
+
+  if (!regenerate) {
+    let display = text;
+    for (const a of attachments) display += `\n\n[Вложение: ${a.name}]\n\`\`\`\n${a.content.slice(0, 4000)}${a.content.length > 4000 ? '\n…' : ''}\n\`\`\``;
+    conv.messages.push({ id: 'local-' + uid(), role: 'user', content: display, images, createdAt: new Date().toISOString() });
+    input.value = '';
+    autosizeInput();
+    state.pendingAttachments = [];
+    renderAttachments();
+  } else {
+    let lastUser = -1;
+    for (let i = conv.messages.length - 1; i >= 0; i--) if (conv.messages[i].role === 'user') { lastUser = i; break; }
+    if (lastUser < 0) { toast('Нет сообщения для повторной генерации', 'warn'); return; }
+    conv.messages = conv.messages.slice(0, lastUser + 1);
+  }
+
+  clearApprovals();
+  state.live = null;
+  state.stickBottom = true;
+  state.streaming = true;
+  state.abortRequested = false;
+  state.pendingError = null;
+  const ctrl = new AbortController();
+  state.abortController = ctrl;
+  updateStreamingUI();
+  renderAll();
+  scrollToBottom(true);
+
+  const convId = conv.id;
+  const body = { conversationId: convId, model: state.currentModel, regenerate, content: text, images, attachments };
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers['X-Access-Token'] = state.token;
+    const res = await fetch(apiUrl('/api/chat'), { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const t = await res.text();
+        try { msg = JSON.parse(t).error || msg; } catch { msg = t || msg; }
+      } catch { /* ignore */ }
+      throw new Error(msg);
+    }
+    await readSSE(res, handleChatEvent);
+  } catch (e) {
+    if (!(e.name === 'AbortError' || state.abortRequested)) {
+      const m = e.message === 'Failed to fetch' ? 'Нет связи с сервером' : (e.message || String(e));
+      toast('Ошибка: ' + m, 'err', 6000);
+      state.pendingError = m;
+    }
+  } finally {
+    state.streaming = false;
+    state.abortController = null;
+    state.abortRequested = false;
+    state.live = null;
+    clearApprovals();
+    updateStreamingUI();
+    if (state.current?.id === convId) {
+      try { await reloadCurrentConversation(); } catch { renderAll(); }
+      if (state.pendingError) {
+        const msgs = state.current.messages;
+        const last = msgs[msgs.length - 1];
+        if (!last || !last.error) {
+          msgs.push({ id: 'local-err-' + uid(), role: 'assistant', content: '', error: state.pendingError, createdAt: new Date().toISOString() });
+          renderAll();
+          scrollToBottom(false);
+        }
+        state.pendingError = null;
+      }
+      loadConversations().catch(() => {});
+    }
+  }
+}
+
+function stopStream() {
+  if (!state.streaming) return;
+  state.abortRequested = true;
+  const id = state.current?.id;
+  try { state.abortController?.abort(); } catch { /* ignore */ }
+  if (id) api('/api/chat/stop', { method: 'POST', body: JSON.stringify({ conversationId: id }), timeoutMs: 5000 }).catch(() => {});
+  clearApprovals();
+}
+
+async function stopStreamAndWait() {
+  if (!state.streaming) return;
+  stopStream();
+  for (let i = 0; i < 80 && state.streaming; i++) await sleep(50);
+  if (state.streaming) {
+    state.streaming = false;
+    state.live = null;
+    updateStreamingUI();
+    renderMessages();
+  }
+}
+
+function updateStreamingUI() {
+  const btn = $('#btn-send');
+  if (!btn) return;
+  btn.classList.toggle('stop', state.streaming);
+  btn.title = state.streaming ? 'Остановить генерацию' : 'Отправить (Enter)';
+  const ic = $('#send-icon');
+  if (ic) ic.innerHTML = icon(state.streaming ? 'stop' : 'send');
+  const hint = $('#composer-hint');
+  if (hint) {
+    const s = state.data?.settings || {};
+    hint.textContent = state.streaming
+      ? 'Идёт генерация… нажмите ■, чтобы остановить'
+      : (s.sendOnEnter === false ? 'Ctrl+Enter — отправить · Enter — новая строка' : 'Enter — отправить · Shift+Enter — новая строка');
+  }
+}
+
+/* ============================================================
+ *  Подтверждение инструментов (approval)
+ * ============================================================ */
+function enqueueApproval(ev) {
+  state.approvals.push(ev);
+  if (!state.activeApproval) showNextApproval();
+}
+
+function showNextApproval() {
+  const ev = state.approvals.shift();
+  if (!ev || !state.live) {
+    state.activeApproval = null;
+    state.approvals = [];
+    closeApprovalModal();
+    return;
+  }
+  state.activeApproval = ev;
+  renderApprovalModal(ev);
+}
+
+function renderApprovalModal(ev) {
+  let overlay = $('#approval-overlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'approval-overlay';
+    $('#modal-root').appendChild(overlay);
+  }
+  const src = TOOL_SRC_ICON[ev.source] ? ev.source : 'plugin';
+  const srcLabel = src === 'ssh' ? 'SSH' : src === 'mcp' ? 'MCP' : src === 'plugin' ? 'Плагин' : 'Инструмент';
+  const badgeCls = src === 'ssh' ? 'cyan' : src === 'mcp' ? 'violet' : src === 'plugin' ? 'amber' : '';
+  overlay.innerHTML = `<div class="modal-card approval-card">
+    <div class="approval-top">
+      <div class="approval-ic">${icon('lock')}</div>
+      <div style="flex:1;min-width:0">
+        <h3>Разрешить выполнение инструмента?</h3>
+        <div class="approval-sub"><span class="badge ${badgeCls}">${srcLabel}</span><strong>${esc(ev.title || ev.name)}</strong><code>${esc(ev.name)}</code></div>
+      </div>
+    </div>
+    <div class="approval-body">
+      ${ev.description ? `<p class="approval-desc">${esc(String(ev.description).slice(0, 600))}</p>` : ''}
+      <div class="tool-section-title">Аргументы</div>
+      <pre class="tool-pre">${esc(prettyArgs(ev.arguments))}</pre>
+    </div>
+    ${state.approvals.length ? `<div class="queue-note">Ещё запросов в очереди: ${state.approvals.length}</div>` : ''}
+    <div class="approval-foot">
+      <button class="btn ghost" data-approve="deny">Отклонить</button>
+      <button class="btn" data-approve="always" title="Не спрашивать подтверждение для этого инструмента в этом чате">Всегда разрешать</button>
+      <button class="btn primary" data-approve="allow">Разрешить</button>
+    </div>
+  </div>`;
+}
+
+function closeApprovalModal() {
+  const o = $('#approval-overlay');
+  if (o) o.remove();
+}
+
+async function decideApproval(decision) {
+  const ev = state.activeApproval;
+  if (!ev) return;
+  state.activeApproval = null;
+  closeApprovalModal();
+  if (decision === 'deny') {
+    const tc = findLiveToolCall(ev.toolCallId);
+    if (tc) { tc.status = 'denied'; forceOpenTool(tc.id); }
+    renderMessages();
+    scrollToBottom(false);
+  }
+  try {
+    await api('/api/chat/approve', { method: 'POST', body: JSON.stringify({ approvalId: ev.approvalId, decision }) });
+  } catch (e) {
+    toast('Не удалось отправить решение: ' + e.message, 'err');
+  }
+  showNextApproval();
+}
+
+function clearApprovals() {
+  state.approvals = [];
+  state.activeApproval = null;
+  closeApprovalModal();
+}
+
+/* ============================================================
+ *  Композер и вложения
+ * ============================================================ */
+function autosizeInput() {
+  const el = $('#input');
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 220) + 'px';
+}
+
+function readAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error('ошибка чтения'));
+    fr.readAsDataURL(file);
+  });
+}
+function readAsText(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(new Error('ошибка чтения'));
+    fr.readAsText(file);
+  });
+}
+
+async function handleFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  for (const f of files) {
+    try {
+      if (/^image\//.test(f.type)) {
+        if (f.size > 8 * 1024 * 1024) { toast(`Изображение «${f.name}» больше 8 МБ`, 'warn'); continue; }
+        const dataUrl = await readAsDataURL(f);
+        state.pendingAttachments.push({ kind: 'image', name: f.name, dataUrl });
+      } else if (/^(text\/|application\/(json|xml|javascript|x-yaml|x-sh))/.test(f.type) || /\.(txt|md|markdown|json|ya?ml|toml|ini|conf|cfg|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|h|cpp|hpp|cs|php|sh|bash|zsh|sql|html?|css|scss|xml|csv|log|env|gitignore)$/i.test(f.name)) {
+        if (f.size > 1024 * 1024) { toast(`Файл «${f.name}» больше 1 МБ`, 'warn'); continue; }
+        const content = await readAsText(f);
+        state.pendingAttachments.push({ kind: 'text', name: f.name, content: content.slice(0, 120000) });
+      } else {
+        toast(`Неподдерживаемый тип файла: ${f.name}. Поддерживаются изображения и текстовые файлы.`, 'warn', 5000);
+      }
+    } catch (e) { toast(`Не удалось прочитать «${f.name}»: ${e.message}`, 'err'); }
+  }
+  renderAttachments();
+  $('#input')?.focus();
+}
+
+function renderAttachments() {
+  const box = $('#attachments');
+  if (!box) return;
+  const list = state.pendingAttachments;
+  box.classList.toggle('hidden', !list.length);
+  box.innerHTML = list.map((a, i) => `<div class="attachment">
+    ${a.kind === 'image' ? `<img src="${esc(a.dataUrl)}" alt="">` : `<span class="file-ic">${icon('file')}</span>`}
+    <span title="${esc(a.name)}">${esc(a.name)}</span>
+    <button data-action="remove-attachment" data-idx="${i}" title="Убрать">${icon('x')}</button>
+  </div>`).join('');
+}
+
+function removeAttachment(idx) {
+  state.pendingAttachments.splice(idx, 1);
+  renderAttachments();
+}
+
+/* ============================================================
+ *  Библиотека промптов (поповер)
+ * ============================================================ */
+function togglePromptPopover() {
+  if (state.popover?.type === 'prompts') { closePopover(); return; }
+  const prompts = state.data?.prompts || [];
+  const el = document.createElement('div');
+  el.className = 'popover prompt-pop';
+  el.innerHTML = `<div class="pop-list">${prompts.length
+    ? prompts.map((p, i) => `<button class="prompt-item" data-action="insert-prompt" data-idx="${i}"><strong>${esc(p.title)}</strong><span>${esc(p.text)}</span></button>`).join('')
+    : '<div class="pop-empty">Нет сохранённых промптов.<br>Добавьте их в настройках.</div>'}</div>
+    <div class="pop-foot"><button class="btn sm" data-action="manage-prompts">${icon('settings')}Управлять промптами</button></div>`;
+  showPopover(el, $('#btn-prompt-lib'), { type: 'prompts' });
+}
+
+function insertPrompt(idx) {
+  const p = state.data?.prompts?.[idx];
+  if (!p) return;
+  const input = $('#input');
+  input.value = input.value.trim() ? input.value.replace(/\s*$/, '') + '\n' + p.text : p.text;
+  autosizeInput();
+  closePopover();
+  input.focus();
+  try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
+}
+
+/* ============================================================
+ *  Настройки чата (поповер) и действия с чатом
+ * ============================================================ */
+function toggleConvPopover() {
+  if (state.popover?.type === 'conv') { closePopover(); return; }
+  const conv = state.current;
+  if (!conv) return;
+  const s = state.data?.settings || {};
+  const auto = conv.autoApprove === true || (conv.autoApprove == null && s.autoApproveTools === true);
+  const el = document.createElement('div');
+  el.className = 'popover conv-pop';
+  el.innerHTML = `<div class="conv-pop-inner">
+    <div class="field"><span>Системный промпт чата</span><textarea id="cs-system" placeholder="${esc(s.defaultSystemPrompt ? 'По умолчанию — из настроек' : 'Например: Ты — опытный DevOps-инженер…')}">${esc(conv.systemPrompt || '')}</textarea></div>
+    <div class="field-row">
+      <label class="field"><span>Температура</span><input id="cs-temp" type="number" min="0" max="2" step="0.1" value="${conv.temperature ?? ''}" placeholder="${esc(s.temperature ?? 0.7)}"></label>
+      <label class="field"><span>Макс. токенов ответа</span><input id="cs-maxtokens" type="number" min="256" step="256" value="${conv.maxTokens ?? ''}" placeholder="${esc(s.maxTokens ?? 4096)}"></label>
+    </div>
+    <label class="checkbox-row"><input type="checkbox" id="cs-autoapprove" ${auto ? 'checked' : ''}> Авто-подтверждение инструментов</label>
+    <div class="form-actions">
+      <button class="btn primary sm" data-action="save-conv-settings">${icon('check')}Сохранить</button>
+      <button class="btn sm ghost" data-action="export-chat">${icon('download')}Экспорт .md</button>
+      <button class="btn sm ghost" data-action="clear-chat">${icon('erase')}Очистить</button>
+      <button class="btn sm danger" data-action="delete-chat">${icon('trash')}Удалить</button>
+    </div>
+    <p class="field-hint" style="margin-top:9px">Модель: ${esc(state.currentModel ? `${state.currentModel.providerId} / ${state.currentModel.modelId}` : 'не выбрана')}. Пустые поля — значения по умолчанию из общих настроек.</p>
+  </div>`;
+  showPopover(el, $('#btn-conv-settings'), { type: 'conv', align: 'right' });
+}
+
+async function saveConvSettings() {
+  const conv = state.current;
+  if (!conv) return;
+  const patch = {
+    systemPrompt: $('#cs-system')?.value ?? '',
+    autoApprove: Boolean($('#cs-autoapprove')?.checked),
+  };
+  const t = $('#cs-temp')?.value.trim();
+  const mt = $('#cs-maxtokens')?.value.trim();
+  patch.temperature = t === '' ? null : Math.min(2, Math.max(0, Number(t)));
+  patch.maxTokens = mt === '' ? null : Math.max(64, Math.round(Number(mt)));
+  if (Number.isNaN(patch.temperature)) patch.temperature = null;
+  if (Number.isNaN(patch.maxTokens)) patch.maxTokens = null;
+  try {
+    await api(`/api/conversations/${conv.id}`, { method: 'PATCH', body: JSON.stringify(patch) });
+    Object.assign(conv, patch);
+    closePopover();
+    updateConvAutoApprove();
+    toast('Настройки чата сохранены', 'ok', 1800);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function exportChat() {
+  const c = state.current;
+  if (!c) return;
+  const lines = [`# ${c.title || 'Чат'}`, '', `Модель: ${c.model ? `${c.model.providerName || c.model.providerId} / ${c.model.modelId}` : '—'}`, `Дата: ${new Date(c.createdAt).toLocaleString('ru-RU')}`, ''];
+  for (const m of c.messages || []) {
+    if (m.role === 'user') {
+      lines.push('## Пользователь', '', m.content || '', '');
+    } else if (m.role === 'assistant') {
+      if (m.content) lines.push('## Nexus', '', m.content, '');
+      if (m.error) lines.push(`> **Ошибка:** ${m.error}`, '');
+      for (const tc of m.toolCalls || []) {
+        const t = (c.messages || []).find((x) => x.role === 'tool' && x.toolCallId === tc.id);
+        lines.push(`<details><summary>Инструмент: ${tc.title || tc.name} (${tc.name})</summary>`, '', 'Аргументы:', '', '```json', prettyArgs(tc.arguments), '```', '');
+        if (t) lines.push('Результат:', '', '```', t.content || '', '```', '');
+        lines.push('</details>', '');
+      }
+    }
+  }
+  const base = (c.title || 'chat').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 40) || 'chat';
+  downloadText(`${base}.md`, lines.join('\n'), 'text/markdown;charset=utf-8');
+  closePopover();
+  toast('Чат экспортирован в Markdown', 'ok', 1800);
+}
+
+async function clearCurrentChat() {
+  const c = state.current;
+  if (!c) return;
+  if (!confirm('Очистить все сообщения в этом чате?')) return;
+  try {
+    const { conversation } = await api(`/api/conversations/${c.id}`, { method: 'PATCH', body: JSON.stringify({ messages: [], usage: { promptTokens: 0, completionTokens: 0 } }) });
+    state.current = conversation;
+    closePopover();
+    renderAll();
+    updateConvSummary();
+    toast('Чат очищен', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function deleteCurrentChat() {
+  const c = state.current;
+  if (!c) return;
+  closePopover();
+  await deleteConversation(c.id);
+}
+
+async function editUserMessage(index) {
+  const conv = state.current;
+  if (!conv || state.streaming) return;
+  const m = conv.messages[index];
+  if (!m || m.role !== 'user') return;
+  if ((conv.messages.length - 1) > index && !confirm('Сообщение и все ответы после него будут удалены. Продолжить?')) return;
+  const newText = prompt('Редактировать сообщение:', m.content);
+  if (newText === null) return;
+  const clean = newText.trim();
+  if (!clean) return;
+  try {
+    const remaining = conv.messages.slice(0, index);
+    await api(`/api/conversations/${conv.id}`, { method: 'PATCH', body: JSON.stringify({ messages: remaining }) });
+    conv.messages = remaining;
+    renderAll();
+    await sendMessage(clean);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ============================================================
+ *  Сайдбар (мобильный) и копирование
+ * ============================================================ */
+function openSidebar() {
+  $('#sidebar').classList.add('open');
+  $('#sidebar-backdrop').classList.remove('hidden');
+}
+function closeSidebar() {
+  $('#sidebar').classList.remove('open');
+  $('#sidebar-backdrop').classList.add('hidden');
+}
+
+async function copyText(text, okMsg = 'Скопировано') {
+  try {
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else throw new Error('no clipboard');
+    toast(okMsg, 'ok', 1400);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { toast(okMsg, 'ok', 1400); return true; }
+    } catch { /* ignore */ }
+    toast('Не удалось скопировать', 'err');
+    return false;
+  }
+}
+
+/* ============================================================
+ *  Правая панель: терминал и инструменты
+ * ============================================================ */
+function openPanel(tab = 'terminal') {
+  closePopover();
+  const panel = $('#right-panel');
+  panel.classList.add('open');
+  panel.setAttribute('aria-hidden', 'false');
+  $('#panel-backdrop').classList.remove('hidden');
+  $('#btn-terminal').classList.add('active');
+  switchPanelTab(tab);
+}
+
+function closePanel() {
+  const panel = $('#right-panel');
+  panel.classList.remove('open');
+  panel.setAttribute('aria-hidden', 'true');
+  $('#panel-backdrop').classList.add('hidden');
+  $('#btn-terminal').classList.remove('active');
+}
+
+function switchPanelTab(tab) {
+  state.panelTab = tab;
+  $$('.tab[data-panel-tab]').forEach((b) => b.classList.toggle('active', b.dataset.panelTab === tab));
+  $('#panel-terminal').classList.toggle('hidden', tab !== 'terminal');
+  $('#panel-tools').classList.toggle('hidden', tab !== 'tools');
+  if (tab === 'terminal') {
+    requestAnimationFrame(() => { initTerminal(); try { state.fit?.fit(); } catch { /* ignore */ } });
+  } else {
+    renderToolsPanel();
+  }
+}
+
+function toggleTerminalPanel() {
+  const open = $('#right-panel').classList.contains('open');
+  if (open && state.panelTab === 'terminal') closePanel();
+  else openPanel('terminal');
+}
+
+function renderToolsChip() {
+  const n = state.tools?.length || 0;
+  const el = $('#tools-count');
+  if (el) el.textContent = String(n);
+  $('#btn-tools-chip')?.classList.toggle('has-tools', n > 0);
+}
+
+function renderToolsPanel() {
+  const box = $('#tools-panel-content');
+  if (!box) return;
+  const tools = state.tools || [];
+  const cfg = state.data || {};
+  const groups = [
+    { key: 'ssh', title: 'SSH-серверы', icon: 'server', empty: (cfg.sshServers || []).length ? 'Нет доступных SSH-инструментов.' : 'SSH-серверы не настроены. Добавьте сервер в настройках — и модель сможет выполнять команды, читать и писать файлы, а у вас появится полноценный терминал.' },
+    { key: 'mcp', title: 'MCP-серверы', icon: 'plug', empty: 'Нет подключённых MCP-серверов. Подключите MCP-сервер в настройках, и его инструменты станут доступны модели.' },
+    { key: 'plugin', title: 'Плагины', icon: 'puzzle', empty: 'Нет активных плагинов. Включите плагины в настройках.' },
+  ];
+  let html = `<div class="panel-note">${icon('info')} <strong>Как это работает.</strong> Модель сама вызывает инструменты, когда они нужны для ответа. Опасные действия отмечены ${icon('lock')} и требуют подтверждения — его можно отключить переключателем «Авто-подтверждение» под полем ввода или в настройках. Рабочая папка: <code>${esc(cfg.workspaceDir || '')}</code></div>`;
+  for (const g of groups) {
+    const list = tools.filter((t) => t.source === g.key);
+    html += `<div class="tools-group"><div class="tools-group-title">${icon(g.icon)}${g.title} <span class="badge">${list.length}</span></div>`;
+    if (!list.length) {
+      html += `<div class="panel-note" style="margin-bottom:0">${esc(g.empty)}</div>`;
+    } else {
+      html += list.map((t) => `<div class="tool-row">
+        <div class="tool-row-top"><span class="tool-row-title">${esc(t.title)}</span>${t.requiresApproval ? `<span class="badge amber">${icon('lock')}подтверждение</span>` : ''}</div>
+        <div class="tool-row-desc">${esc(t.description)}</div>
+        <div class="tool-row-name" style="color:var(--text-faint);margin-top:5px;font-weight:500">${esc(t.name)}</div>
+      </div>`).join('');
+    }
+    html += '</div>';
+  }
+  box.innerHTML = html;
+  hydrateIcons(box);
+}
+
+/* ---------- SSH-терминал ---------- */
+function b64encode(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+function b64decodeToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function populateTermSelect() {
+  const sel = $('#term-server');
+  if (!sel || !state.data) return;
+  const servers = state.data.sshServers || [];
+  const prev = state.termConnected || state.termWs ? (state.termServerId || sel.value) : (state.termSelected || state.termServerId || sel.value);
+  if (!servers.length) {
+    sel.innerHTML = '<option value="">Нет SSH-серверов</option>';
+    sel.disabled = true;
+    return;
+  }
+  sel.disabled = false;
+  sel.innerHTML = servers.map((s) => `<option value="${esc(s.id)}">${esc(s.name || s.host)} — ${esc(s.username)}@${esc(s.host)}</option>`).join('');
+  if (prev && servers.some((s) => s.id === prev)) sel.value = prev;
+  state.termSelected = sel.value;
+}
+
+function initTerminal() {
+  if (state.term) { try { state.fit?.fit(); } catch { /* ignore */ } return; }
+  if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') return;
+  const el = $('#terminal-container');
+  if (!el || el.clientWidth === 0) return;
+  const term = new Terminal({
+    cursorBlink: true,
+    fontSize: 13,
+    fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace",
+    theme: {
+      background: '#070a10', foreground: '#e6edf3', cursor: '#7c8cff', cursorAccent: '#070a10',
+      selectionBackground: 'rgba(124,140,255,0.32)', black: '#161b22', red: '#ff7b72', green: '#3fb950',
+      yellow: '#d29922', blue: '#58a6ff', magenta: '#bc8cff', cyan: '#39c5cf', white: '#b1bac4',
+      brightBlack: '#6e7681', brightRed: '#ffa198', brightGreen: '#56d364', brightYellow: '#e3b341',
+      brightBlue: '#79c0ff', brightMagenta: '#d2a8ff', brightCyan: '#56d4dd', brightWhite: '#ffffff',
+    },
+    scrollback: 5000,
+    allowProposedApi: true,
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  state.term = term;
+  state.fit = fit;
+  term.onData((data) => {
+    const ws = state.termWs;
+    if (ws && ws.readyState === 1 && state.termConnected) {
+      try { ws.send(JSON.stringify({ type: 'input', data: b64encode(data) })); } catch { /* ignore */ }
+    }
+  });
+  term.onResize(({ cols, rows }) => {
+    const ws = state.termWs;
+    if (ws && ws.readyState === 1 && state.termConnected) {
+      try { ws.send(JSON.stringify({ type: 'resize', cols, rows })); } catch { /* ignore */ }
+    }
+  });
+  try {
+    const ro = new ResizeObserver(() => {
+      if (state.term && el.clientWidth > 0) { try { fit.fit(); } catch { /* ignore */ } }
+    });
+    ro.observe(el);
+  } catch { /* ignore */ }
+  try { fit.fit(); } catch { /* ignore */ }
+}
+
+function setTermStatus(text, cls = '') {
+  const el = $('#term-status');
+  if (!el) return;
+  el.textContent = text;
+  el.className = 'term-status' + (cls ? ' ' + cls : '');
+}
+
+function updateTermButton() {
+  const label = $('#term-connect-label');
+  const btn = $('#btn-term-connect');
+  if (!label || !btn) return;
+  if (state.termWs) {
+    label.textContent = state.termConnected ? 'Отключить' : 'Подключение…';
+    btn.classList.toggle('danger', state.termConnected);
+    btn.classList.remove('primary');
+  } else {
+    label.textContent = 'Подключить';
+    btn.classList.add('primary');
+    btn.classList.remove('danger');
+  }
+}
+
+function disconnectTerminal(note, sendDisconnect = true) {
+  const ws = state.termWs;
+  state.termWs = null;
+  state.termConnected = false;
+  updateTermButton();
+  if (ws) {
+    if (sendDisconnect) { try { ws.send(JSON.stringify({ type: 'disconnect' })); } catch { /* ignore */ } }
+    try { ws.close(); } catch { /* ignore */ }
+  }
+  if (note) setTermStatus(note, 'warn');
+  else if (note === '') setTermStatus('');
+  if (state.term) { try { state.term.write('\r\n\x1b[2m[session closed]\x1b[0m\r\n'); } catch { /* ignore */ } }
+}
+
+function termToggleConnect() {
+  if (state.termWs) { disconnectTerminal('Отключено пользователем'); return; }
+  const sel = $('#term-server');
+  const id = sel?.value;
+  if (!id) {
+    toast('Сначала добавьте SSH-сервер в настройках', 'warn');
+    openSettings('ssh');
+    return;
+  }
+  initTerminal();
+  const term = state.term;
+  if (!term) { setTermStatus('Терминал недоступен', 'err'); return; }
+  try { state.fit.fit(); } catch { /* ignore */ }
+  const base = (state.serverBase || location.origin).replace(/^http/i, 'ws');
+  const url = `${base}/ws/ssh?id=${encodeURIComponent(id)}&cols=${term.cols || 100}&rows=${term.rows || 30}${state.token ? `&token=${encodeURIComponent(state.token)}` : ''}`;
+  let ws;
+  try { ws = new WebSocket(url); } catch (e) { setTermStatus('Ошибка: ' + e.message, 'err'); return; }
+  state.termWs = ws;
+  state.termConnected = false;
+  state.termDecoder = new TextDecoder('utf-8');
+  state.termServerId = id;
+  state.termSelected = id;
+  state.termServerName = sel.selectedOptions[0]?.textContent || state.data?.sshServers?.find((s) => s.id === id)?.name || id;
+  setTermStatus('Подключение…', 'warn');
+  updateTermButton();
+  ws.onopen = () => setTermStatus('Устанавливаем SSH-сессию…', 'warn');
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === 'status') {
+      if (msg.status === 'connected') {
+        state.termConnected = true;
+        setTermStatus(`Подключено: ${state.termServerName}`, 'ok');
+        updateTermButton();
+        term.focus();
+      } else if (msg.status === 'error') {
+        setTermStatus('Ошибка: ' + (msg.error || 'неизвестная ошибка'), 'err');
+        toast('SSH: ' + (msg.error || 'неизвестная ошибка'), 'err', 7000);
+        disconnectTerminal(null, false);
+      } else if (msg.status === 'disconnected') {
+        disconnectTerminal('Сессия завершена', false);
+      } else if (msg.status === 'connecting') {
+        setTermStatus('Подключение…', 'warn');
+      }
+    } else if (msg.type === 'data' && msg.data) {
+      try {
+        term.write(state.termDecoder.decode(b64decodeToBytes(msg.data), { stream: true }));
+        state.stickBottom = true;
+      } catch { /* ignore */ }
+    }
+  };
+  ws.onclose = () => {
+    if (state.termWs === ws) {
+      const wasConnected = state.termConnected;
+      state.termWs = null;
+      state.termConnected = false;
+      updateTermButton();
+      if (wasConnected) setTermStatus('Соединение закрыто', 'warn');
+    }
+  };
+  ws.onerror = () => {
+    if (state.termWs === ws) setTermStatus('Ошибка соединения с сервером Nexus', 'err');
+  };
+}
+
+function openTerminalFor(serverId) {
+  state.termSelected = serverId;
+  openPanel('terminal');
+  populateTermSelect();
+  const sel = $('#term-server');
+  if (sel) sel.value = serverId;
+  state.termSelected = serverId;
+  requestAnimationFrame(() => {
+    initTerminal();
+    try { state.fit?.fit(); } catch { /* ignore */ }
+    if (!state.termWs) termToggleConnect();
+  });
+}
+
+/* ============================================================
+ *  Модальное окно настроек
+ * ============================================================ */
+const settingsState = { tab: 'providers', editing: null, form: null, formTitle: '' };
+const SETTINGS_TABS = [
+  { id: 'providers', label: 'Провайдеры и модели', icon: 'sparkles' },
+  { id: 'ssh', label: 'SSH-серверы', icon: 'server' },
+  { id: 'mcp', label: 'MCP-серверы', icon: 'plug' },
+  { id: 'plugins', label: 'Плагины', icon: 'puzzle' },
+  { id: 'prompts', label: 'Промпты', icon: 'message' },
+  { id: 'general', label: 'Общие', icon: 'sliders' },
+];
+
+function openSettings(tab = 'providers') {
+  closePopover();
+  closeSidebar();
+  settingsState.tab = SETTINGS_TABS.some((t) => t.id === tab) ? tab : 'providers';
+  settingsState.editing = null;
+  settingsState.form = null;
+  settingsState.formTitle = '';
+  renderSettingsModal();
+}
+
+function closeSettings() {
+  const o = $('#settings-overlay');
+  if (o) o.remove();
+  settingsState.editing = null; settingsState.form = null; settingsState.formTitle = '';
+}
+
+function showSettingsError(msg) {
+  const el = $('#settings-error');
+  if (el) {
+    el.textContent = msg || '';
+    el.classList.toggle('hidden', !msg);
+    if (msg) { try { el.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ } }
+  } else if (msg) toast(msg, 'err', 6000);
+}
+
+function settingsCounts() {
+  const d = state.data || {};
+  const connected = (d.mcpStatus || []).filter((s) => s.status === 'connected').length;
+  const pluginsOn = (d.pluginsList || []).filter((p) => p.enabled && !p.error).length;
+  return {
+    providers: (d.providers || []).length,
+    ssh: (d.sshServers || []).length,
+    mcp: `${connected}/${(d.mcpServers || []).length}`,
+    plugins: `${pluginsOn}/${(d.pluginsList || []).length}`,
+    prompts: (d.prompts || []).length,
+    general: '',
+  };
+}
+
+function renderSettingsModal({ keepScroll = false } = {}) {
+  if (!state.data) return;
+  let overlay = $('#settings-overlay');
+  let prevScroll = 0;
+  if (overlay && keepScroll) prevScroll = $('#settings-body')?.scrollTop || 0;
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'settings-overlay';
+    overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeSettings(); });
+    $('#modal-root').appendChild(overlay);
+  }
+  const counts = settingsCounts();
+  const tabMeta = SETTINGS_TABS.find((t) => t.id === settingsState.tab) || SETTINGS_TABS[0];
+  const isEditing = settingsState.editing !== null;
+  const title = isEditing ? settingsState.formTitle : (state.data.tokenFromEnv && settingsState.tab === 'general' ? 'Общие' : tabMeta.label);
+  const nav = SETTINGS_TABS.map((t) => `<button class="nav-item ${settingsState.tab === t.id ? 'active' : ''}" data-action="settings-tab" data-tab="${t.id}">${icon(t.icon)}<span>${t.label}</span>${counts[t.id] !== '' ? `<span class="nav-count">${esc(String(counts[t.id] ?? ''))}</span>` : ''}</button>`).join('');
+  overlay.innerHTML = `<div class="modal-card settings-modal" role="dialog" aria-modal="true">
+    <div class="settings-nav">
+      <div class="settings-nav-head"><span>Настройки</span></div>
+      ${nav}
+      <div class="settings-nav-foot">Nexus AI 1.0.0<br>Сервер: <code>${esc(state.serverBase || location.host)}</code></div>
+    </div>
+    <div class="settings-content">
+      <div class="settings-content-head">
+        ${isEditing ? `<button class="icon-btn" data-action="settings-back" title="Назад к списку">${icon('arrow-left')}</button>` : ''}
+        <h2>${esc(title)}</h2>
+        <button class="icon-btn" data-action="close-settings" title="Закрыть (Esc)">${icon('x')}</button>
+      </div>
+      <div class="settings-scroll" id="settings-body">${renderSettingsBody()}</div>
+    </div>
+  </div>`;
+  hydrateIcons(overlay);
+  if (keepScroll && prevScroll) { const b = $('#settings-body'); if (b) b.scrollTop = prevScroll; }
+}
+
+function renderSettingsBody() {
+  if (!state.data) return '';
+  switch (settingsState.tab) {
+    case 'providers': return settingsState.editing !== null ? providerFormHtml() : providersListHtml();
+    case 'ssh': return settingsState.editing !== null ? sshFormHtml() : sshListHtml();
+    case 'mcp': return settingsState.editing !== null ? mcpFormHtml() : mcpListHtml();
+    case 'plugins': return pluginsHtml();
+    case 'prompts': return settingsState.editing !== null ? promptFormHtml() : promptsHtml();
+    case 'general': return generalHtml();
+    default: return '';
+  }
+}
+
+function itemCard({ title, badges = '', sub = '', extra = '', actions = '', disabled = false }) {
+  return `<div class="item-card ${disabled ? 'disabled' : ''}">
+    <div class="item-main"><div class="item-title">${title}${badges}</div><div class="item-sub">${sub}</div>${extra}</div>
+    <div class="item-actions">${actions}</div>
+  </div>`;
+}
+
+/* ---------- Провайдеры ---------- */
+function providersListHtml() {
+  const providers = state.data.providers || [];
+  let html = '<p class="settings-desc">Подключите любые модели: OpenAI, Anthropic, Google Gemini, OpenRouter, DeepSeek, Groq, Ollama, LM Studio или любой OpenAI-совместимый API. Ключи хранятся только на вашем сервере Nexus и не передаются в браузер.</p>';
+  if (!providers.length) html += '<div class="list-empty">Провайдеры не добавлены.</div>';
+  html += providers.map((p) => {
+    const typeLabel = p.type === 'anthropic' ? 'Anthropic API' : p.type === 'ollama' ? 'Ollama' : 'OpenAI-совместимый';
+    const keyBadge = p.type === 'ollama' && !p.hasKey ? '<span class="badge">без ключа</span>' : (p.hasKey ? '<span class="badge green">ключ сохранён</span>' : '<span class="badge amber">нет ключа</span>');
+    const models = p.models || [];
+    const chips = models.slice(0, 8).map((m) => `<span class="tool-chip">${esc(m.id)}</span>`).join('') + (models.length > 8 ? `<span class="tool-chip">+${models.length - 8}</span>` : '');
+    return itemCard({
+      title: esc(p.name || p.id),
+      badges: `<span class="badge accent">${typeLabel}</span>${keyBadge}${p.enabled === false ? '<span class="badge">выключен</span>' : ''}`,
+      sub: `<code>${esc(p.baseUrl)}</code> · моделей: ${models.length}`,
+      extra: chips ? `<div class="tool-chips">${chips}</div>` : '',
+      disabled: p.enabled === false,
+      actions: `<button class="btn sm" data-action="refresh-provider" data-id="${esc(p.id)}" title="Проверить подключение и загрузить список моделей">${icon('refresh')}Модели</button><button class="btn sm" data-action="edit-provider" data-id="${esc(p.id)}">${icon('edit')}Изменить</button><button class="btn sm danger" data-action="del-provider" data-id="${esc(p.id)}" title="Удалить">${icon('trash')}</button>`,
+    });
+  }).join('');
+  html += `<button class="btn primary" data-action="add-provider">${icon('plus')}Добавить провайдера</button>`;
+  return html;
+}
+
+function providerFormFrom(p, typedKey = '') {
+  return { id: p.id, name: p.name || '', type: p.type || 'openai', baseUrl: p.baseUrl || '', apiKey: typedKey, clearKey: false, enabled: p.enabled !== false, models: (p.models || []).map((m) => m.id), newModel: '', hasKey: Boolean(p.hasKey) };
+}
+
+function startProviderForm(p) {
+  settingsState.tab = 'providers';
+  settingsState.editing = p ? p.id : 'new';
+  settingsState.formTitle = p ? 'Редактирование провайдера' : 'Новый провайдер';
+  settingsState.form = p ? providerFormFrom(p) : { id: null, name: '', type: 'openai', baseUrl: '', apiKey: '', clearKey: false, enabled: true, models: [], newModel: '', hasKey: false };
+  renderSettingsModal();
+}
+
+function providerFormHtml() {
+  const f = settingsState.form;
+  const keyPlaceholder = f.clearKey ? 'Сохранённый ключ будет удалён' : (f.hasKey ? 'Ключ сохранён — оставьте пустым, чтобы не менять' : (f.type === 'ollama' ? 'Для Ollama ключ обычно не нужен' : 'Вставьте API-ключ'));
+  let keyNote = '';
+  if (f.clearKey) keyNote = `<div class="form-error" style="color:var(--amber)">Сохранённый ключ будет удалён при сохранении. <button class="btn sm ghost" data-action="provider-undo-clear" style="padding:2px 6px">Отменить</button></div>`;
+  else if (f.hasKey) keyNote = `<div class="field-hint"><button class="btn sm ghost" data-action="provider-clear-key" style="padding:2px 6px">${icon('trash')}Очистить сохранённый ключ</button></div>`;
+  return `<div class="settings-form">
+    <div class="field-row">
+      <label class="field"><span>Название</span><input id="pf-name" value="${esc(f.name)}" placeholder="Например, OpenRouter"></label>
+      <label class="field"><span>Тип API</span><select id="pf-type">
+        <option value="openai" ${f.type === 'openai' ? 'selected' : ''}>OpenAI-совместимый</option>
+        <option value="anthropic" ${f.type === 'anthropic' ? 'selected' : ''}>Anthropic (Messages API)</option>
+        <option value="ollama" ${f.type === 'ollama' ? 'selected' : ''}>Ollama (локально)</option>
+      </select></label>
+    </div>
+    <label class="field"><span>Base URL</span><input id="pf-baseurl" class="mono" value="${esc(f.baseUrl)}" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false"><span class="field-hint">OpenAI-совместимые API обычно заканчиваются на <code>/v1</code>. Anthropic: <code>https://api.anthropic.com</code>. Ollama: <code>http://127.0.0.1:11434</code>.</span></label>
+    <label class="field"><span>API-ключ</span><input id="pf-apikey" type="password" placeholder="${esc(keyPlaceholder)}" autocomplete="new-password" spellcheck="false" ${f.clearKey ? 'disabled' : ''}>${keyNote}</label>
+    <label class="checkbox-row"><input type="checkbox" id="pf-enabled" ${f.enabled ? 'checked' : ''}> Провайдер включён</label>
+    <div class="form-section-title">Модели (${f.models.length})</div>
+    <div class="model-chips">${f.models.length ? f.models.map((id, i) => `<span class="model-chip"><span>${esc(id)}</span><button data-action="del-model-chip" data-idx="${i}" title="Убрать">${icon('x')}</button></span>`).join('') : '<span class="field-hint">Список пуст — добавьте модель вручную или нажмите «Проверить и загрузить модели».</span>'}</div>
+    <div class="add-row"><input id="pf-newmodel" class="input mono" placeholder="id модели, например gpt-4o-mini" autocomplete="off" spellcheck="false"><button class="btn sm" data-action="add-model-chip">${icon('plus')}Добавить</button></div>
+    <div class="form-error hidden" id="settings-error"></div>
+    <div class="form-actions" style="margin-top:14px">
+      <button class="btn primary" data-action="save-provider">${icon('check')}Сохранить</button>
+      <button class="btn" data-action="refresh-provider" title="Сохранить и запросить список моделей у API">${icon('refresh')}Проверить и загрузить модели</button>
+      <button class="btn ghost" data-action="settings-back">Отмена</button>
+    </div>
+    <p class="field-hint" style="margin-top:10px">«Проверить и загрузить модели» сохранит провайдера и запросит список моделей у API — это удобнее ручного ввода для OpenRouter, Groq, Ollama и других.</p>
+  </div>`;
+}
+
+function syncProviderForm() {
+  const f = settingsState.form;
+  if (!f) return;
+  const g = (id) => $('#' + id);
+  if (g('pf-name')) f.name = g('pf-name').value;
+  if (g('pf-type')) f.type = g('pf-type').value;
+  if (g('pf-baseurl')) f.baseUrl = g('pf-baseurl').value;
+  if (g('pf-apikey') && !g('pf-apikey').disabled) f.apiKey = g('pf-apikey').value;
+  if (g('pf-enabled')) f.enabled = g('pf-enabled').checked;
+  if (g('pf-newmodel')) f.newModel = g('pf-newmodel').value;
+}
+
+function addModelChip() {
+  syncProviderForm();
+  const f = settingsState.form;
+  if (!f) return;
+  const id = String(f.newModel || '').trim();
+  if (!id) return;
+  if (!f.models.includes(id)) f.models.push(id);
+  f.newModel = '';
+  renderSettingsModal({ keepScroll: true });
+  $('#pf-newmodel')?.focus();
+}
+
+function removeModelChip(idx) {
+  syncProviderForm();
+  const f = settingsState.form;
+  if (!f) return;
+  f.models.splice(Number(idx), 1);
+  renderSettingsModal({ keepScroll: true });
+}
+
+async function saveProviderForm(thenRefresh = false) {
+  syncProviderForm();
+  const f = settingsState.form;
+  if (!f) return;
+  const btn = $(`[data-action="${thenRefresh ? 'refresh-provider' : 'save-provider'}"]`);
+  setBusy(btn, true);
+  const existing = state.data.providers.find((p) => p.id === f.id);
+  const meta = new Map((existing?.models || []).map((m) => [m.id, m]));
+  const typedKey = String(f.apiKey || '').trim();
+  const payload = {
+    name: String(f.name || '').trim() || f.baseUrl || 'Провайдер',
+    type: f.type, baseUrl: String(f.baseUrl || '').trim(), enabled: Boolean(f.enabled),
+    apiKey: f.clearKey ? CLEAR : (typedKey ? typedKey : KEEP),
+    models: f.models.map((id) => ({ ...(meta.get(id) || {}), id })),
+  };
+  try {
+    if (!payload.baseUrl) throw new Error('Укажите Base URL провайдера');
+    let savedId = f.id;
+    if (f.id) await api(`/api/providers/${f.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else { const r = await api('/api/providers', { method: 'POST', body: JSON.stringify(payload) }); savedId = r.provider.id; f.id = savedId; }
+    if (thenRefresh) {
+      let r;
+      try {
+        r = await api(`/api/providers/${savedId}/models/refresh`, { method: 'POST', timeoutMs: 45000 });
+      } catch (e) {
+        await refreshState();
+        const p = state.data.providers.find((x) => x.id === savedId);
+        settingsState.editing = savedId; settingsState.formTitle = 'Редактирование провайдера';
+        if (p) settingsState.form = providerFormFrom(p);
+        renderSettingsModal({ keepScroll: true });
+        showSettingsError('Провайдер сохранён, но не удалось загрузить модели: ' + e.message);
+        return;
+      }
+      await refreshState();
+      const p = state.data.providers.find((x) => x.id === savedId);
+      settingsState.editing = savedId; settingsState.formTitle = 'Редактирование провайдера';
+      if (p) settingsState.form = providerFormFrom(p);
+      renderSettingsModal({ keepScroll: true });
+      toast(`Подключение успешно. Загружено моделей: ${r.count}`, 'ok');
+    } else {
+      await refreshState();
+      settingsState.editing = null; settingsState.form = null;
+      renderSettingsModal({ keepScroll: true });
+      toast('Провайдер сохранён', 'ok');
+    }
+  } catch (e) {
+    showSettingsError(e.message);
+    setBusy(btn, false);
+  }
+}
+
+async function refreshProvider(id, btn) {
+  setBusy(btn, true);
+  try {
+    const r = await api(`/api/providers/${id}/models/refresh`, { method: 'POST', timeoutMs: 45000 });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast(`Модели загружены: ${r.count}`, 'ok');
+  } catch (e) {
+    setBusy(btn, false);
+    toast('Не удалось загрузить модели: ' + e.message, 'err', 7000);
+  }
+}
+
+async function deleteProvider(id) {
+  const p = state.data.providers.find((x) => x.id === id);
+  if (!confirm(`Удалить провайдера «${p?.name || id}» и его список моделей?`)) return;
+  try {
+    await api(`/api/providers/${id}`, { method: 'DELETE' });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast('Провайдер удалён', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------- SSH-серверы ---------- */
+function sshListHtml() {
+  const list = state.data.sshServers || [];
+  let html = '<p class="settings-desc">SSH-серверы дают две возможности: интерактивный терминал в браузере/APK и инструменты для ИИ (выполнение команд, чтение и запись файлов через SFTP). Данные хранятся только на сервере Nexus.</p>';
+  if (!list.length) html += '<div class="list-empty">SSH-серверы не добавлены.<br>Добавьте сервер — и сможете подключаться к нему терминалом или поручить работу ИИ-агенту.</div>';
+  html += list.map((s) => {
+    const hasKey = s.hasPrivateKey || s.privateKeyPath;
+    const auth = s.authType === 'key' ? 'по ключу' : 'по паролю';
+    const warn = (s.authType === 'password' && !s.hasPassword) || (s.authType === 'key' && !hasKey);
+    return itemCard({
+      title: esc(s.name || s.host),
+      badges: `<span class="badge ${s.authType === 'key' ? 'violet' : 'cyan'}">${auth}</span>${warn ? '<span class="badge amber">нет учётных данных</span>' : ''}`,
+      sub: `<code>${esc(s.username)}@${esc(s.host)}:${esc(s.port || 22)}</code>${s.defaultDir ? ` · каталог <code>${esc(s.defaultDir)}</code>` : ''}`,
+      actions: `<button class="btn sm primary" data-action="term-ssh" data-id="${esc(s.id)}" title="Открыть интерактивный терминал">${icon('terminal')}Терминал</button><button class="btn sm" data-action="test-ssh" data-id="${esc(s.id)}">${icon('plug')}Проверить</button><button class="btn sm" data-action="edit-ssh" data-id="${esc(s.id)}">${icon('edit')}Изменить</button><button class="btn sm danger" data-action="del-ssh" data-id="${esc(s.id)}" title="Удалить">${icon('trash')}</button>`,
+    });
+  }).join('');
+  html += `<button class="btn primary" data-action="add-ssh">${icon('plus')}Добавить SSH-сервер</button>`;
+  return html;
+}
+
+function startSshForm(s) {
+  settingsState.tab = 'ssh';
+  settingsState.editing = s ? s.id : 'new';
+  settingsState.formTitle = s ? 'Редактирование SSH-сервера' : 'Новый SSH-сервер';
+  settingsState.form = s ? {
+    id: s.id, name: s.name || '', host: s.host || '', port: s.port || 22, username: s.username || '',
+    authType: s.authType === 'key' ? 'key' : 'password', password: '', privateKeyPath: s.privateKeyPath || '',
+    privateKey: '', passphrase: '', defaultDir: s.defaultDir || '', timeout: s.timeout || 15000,
+    hasPassword: Boolean(s.hasPassword), hasPassphrase: Boolean(s.hasPassphrase), hasPrivateKey: Boolean(s.hasPrivateKey), clear: {},
+  } : {
+    id: null, name: '', host: '', port: 22, username: '', authType: 'password', password: '',
+    privateKeyPath: '', privateKey: '', passphrase: '', defaultDir: '', timeout: 15000,
+    hasPassword: false, hasPassphrase: false, hasPrivateKey: false, clear: {},
+  };
+  renderSettingsModal();
+}
+
+function secretInputHtml(f, field, label, placeholder, isTextarea = false) {
+  const has = Boolean(f['has' + field[0].toUpperCase() + field.slice(1)]);
+  const clearing = Boolean(f.clear[field]);
+  const ph = clearing ? 'Сохранённое значение будет удалено' : (has ? placeholder.saved : placeholder.empty);
+  const note = clearing
+    ? `<div class="form-error" style="color:var(--amber)">Будет удалено при сохранении. <button class="btn sm ghost" data-action="ssh-undo-clear" data-field="${field}" style="padding:2px 6px">Отменить</button></div>`
+    : (has ? `<div class="field-hint"><button class="btn sm ghost" data-action="ssh-clear-secret" data-field="${field}" style="padding:2px 6px">${icon('trash')}Очистить сохранённое</button></div>` : '');
+  if (isTextarea) {
+    return `<label class="field"><span>${label}</span><textarea id="sf-${field}" class="mono" rows="3" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off" ${clearing ? 'disabled' : ''}></textarea>${note}</label>`;
+  }
+  return `<label class="field"><span>${label}</span><input id="sf-${field}" type="${field === 'privateKeyPath' ? 'text' : 'password'}" placeholder="${esc(ph)}" spellcheck="false" autocomplete="new-password" ${clearing ? 'disabled' : ''}>${note}</label>`;
+}
+
+function sshFormHtml() {
+  const f = settingsState.form;
+  const isKey = f.authType === 'key';
+  return `<div class="settings-form">
+    <div class="field-row">
+      <label class="field"><span>Название</span><input id="sf-name" value="${esc(f.name)}" placeholder="Например, Production"></label>
+      <label class="field"><span>Пользователь</span><input id="sf-username" value="${esc(f.username)}" placeholder="root" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    </div>
+    <div class="field-row">
+      <label class="field" style="flex:3"><span>Хост (IP или домен)</span><input id="sf-host" value="${esc(f.host)}" placeholder="192.168.1.10 или server.example.com" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="field" style="flex:1"><span>Порт</span><input id="sf-port" type="number" min="1" max="65535" value="${esc(f.port)}"></label>
+    </div>
+    <div class="field"><span>Способ входа</span>
+      <div class="seg">
+        <button type="button" class="${!isKey ? 'active' : ''}" data-action="ssh-auth-type" data-type="password">По паролю</button>
+        <button type="button" class="${isKey ? 'active' : ''}" data-action="ssh-auth-type" data-type="key">По ключу</button>
+      </div>
+    </div>
+    ${!isKey ? secretInputHtml(f, 'password', 'Пароль', { saved: 'Пароль сохранён — оставьте пустым, чтобы не менять', empty: 'Пароль SSH' }) : `
+      <label class="field"><span>Путь к приватному ключу на сервере Nexus <em>(необязательно)</em></span><input id="sf-privateKeyPath" class="mono" value="${esc(f.privateKeyPath)}" placeholder="/root/.ssh/id_ed25519" autocomplete="off" spellcheck="false"><span class="field-hint">Используется, если не вставлено содержимое ключа. Файл должен быть доступен серверу Nexus на чтение.</span></label>
+      ${secretInputHtml(f, 'privateKey', 'Содержимое приватного ключа <em>(необязательно, если указан путь)</em>', { saved: 'Ключ сохранён — оставьте пустым, чтобы не менять', empty: '-----BEGIN OPENSSH PRIVATE KEY-----…' }, true)}
+      ${secretInputHtml(f, 'passphrase', 'Парольная фраза ключа <em>(если есть)</em>', { saved: 'Фраза сохранена — оставьте пустым, чтобы не менять', empty: 'Необязательно' })}
+    `}
+    <div class="field-row">
+      <label class="field"><span>Рабочий каталог <em>(необязательно)</em></span><input id="sf-defaultDir" class="mono" value="${esc(f.defaultDir)}" placeholder="/var/www/app (по умолчанию — домашний каталог)"></label>
+      <label class="field" style="flex:0 0 150px"><span>Таймаут, мс</span><input id="sf-timeout" type="number" min="3000" step="1000" value="${esc(f.timeout)}"></label>
+    </div>
+    <div class="form-error hidden" id="settings-error"></div>
+    <div class="form-actions">
+      <button class="btn primary" data-action="save-ssh">${icon('check')}Сохранить</button>
+      <button class="btn ghost" data-action="settings-back">Отмена</button>
+    </div>
+  </div>`;
+}
+
+function syncSshForm() {
+  const f = settingsState.form;
+  if (!f) return;
+  const g = (id) => $('#' + id);
+  if (g('sf-name')) f.name = g('sf-name').value;
+  if (g('sf-username')) f.username = g('sf-username').value;
+  if (g('sf-host')) f.host = g('sf-host').value;
+  if (g('sf-port')) f.port = g('sf-port').value;
+  if (g('sf-privateKeyPath')) f.privateKeyPath = g('sf-privateKeyPath').value;
+  if (g('sf-defaultDir')) f.defaultDir = g('sf-defaultDir').value;
+  if (g('sf-timeout')) f.timeout = g('sf-timeout').value;
+  for (const field of ['password', 'privateKey', 'passphrase']) {
+    const el = g('sf-' + field);
+    if (el && !el.disabled) f[field] = el.value;
+  }
+}
+
+function sshSecretValue(f, field) {
+  if (f.clear[field]) return CLEAR;
+  const v = f[field];
+  if (v !== undefined && v !== null && String(v) !== '') return String(v);
+  const has = Boolean(f['has' + field[0].toUpperCase() + field.slice(1)]);
+  return has ? KEEP : '';
+}
+
+async function saveSshForm() {
+  syncSshForm();
+  const f = settingsState.form;
+  if (!f) return;
+  const btn = $('[data-action="save-ssh"]');
+  setBusy(btn, true);
+  const payload = {
+    name: String(f.name || '').trim() || String(f.host || '').trim(),
+    host: String(f.host || '').trim(), port: Number(f.port) || 22, username: String(f.username || '').trim(),
+    authType: f.authType === 'key' ? 'key' : 'password',
+    privateKeyPath: String(f.privateKeyPath || '').trim(), defaultDir: String(f.defaultDir || '').trim(),
+    timeout: Number(f.timeout) || 15000,
+    password: sshSecretValue(f, 'password'), passphrase: sshSecretValue(f, 'passphrase'), privateKey: sshSecretValue(f, 'privateKey'),
+  };
+  try {
+    if (!payload.host) throw new Error('Укажите хост сервера');
+    if (!payload.username) throw new Error('Укажите имя пользователя');
+    if (f.id) await api(`/api/ssh/${f.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else await api('/api/ssh', { method: 'POST', body: JSON.stringify(payload) });
+    await refreshState();
+    settingsState.editing = null; settingsState.form = null;
+    renderSettingsModal({ keepScroll: true });
+    toast('SSH-сервер сохранён. Нажмите «Проверить», чтобы протестировать подключение.', 'ok', 4000);
+  } catch (e) {
+    showSettingsError(e.message);
+    setBusy(btn, false);
+  }
+}
+
+async function testSsh(id, btn) {
+  setBusy(btn, true);
+  try {
+    const r = await api(`/api/ssh/${id}/test`, { method: 'POST', timeoutMs: 30000 });
+    toast(`Подключение успешно: ${r.user}@${r.host || ''} ${r.home || ''} ${r.system || ''}`.replace(/\s+/g, ' ').trim(), 'ok', 6000);
+  } catch (e) {
+    toast('Не удалось подключиться: ' + e.message, 'err', 8000);
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function deleteSsh(id) {
+  const s = state.data.sshServers.find((x) => x.id === id);
+  if (!confirm(`Удалить SSH-сервер «${s?.name || id}»?`)) return;
+  try {
+    await api(`/api/ssh/${id}`, { method: 'DELETE' });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast('SSH-сервер удалён', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------- MCP-серверы ---------- */
+const MCP_PRESETS = [
+  { id: 'fs', label: 'Файлы (workspace)', name: 'Файлы', command: 'npx', args: (d) => `-y @modelcontextprotocol/server-filesystem ${d.workspaceDir || '.'}`, desc: 'Чтение и запись файлов в рабочей папке сервера' },
+  { id: 'memory', label: 'Память (knowledge graph)', name: 'Память', command: 'npx', args: () => '-y @modelcontextprotocol/server-memory', desc: 'Постоянная память агента между диалогами' },
+  { id: 'thinking', label: 'Sequential Thinking', name: 'Sequential Thinking', command: 'npx', args: () => '-y @modelcontextprotocol/server-sequential-thinking', desc: 'Пошаговое структурированное рассуждение' },
+  { id: 'everything', label: 'Everything (демо)', name: 'Everything (демо)', command: 'npx', args: () => '-y @modelcontextprotocol/server-everything', desc: 'Тестовый сервер со всеми возможностями MCP' },
+];
+
+function mcpListHtml() {
+  const list = state.data.mcpServers || [];
+  const statuses = new Map((state.data.mcpStatus || []).map((s) => [s.id, s]));
+  let html = '<p class="settings-desc">MCP (Model Context Protocol) подключает к модели внешние инструменты и данные: файловые системы, базы данных, GitHub, браузер и тысячи готовых серверов. Для stdio-серверов на машине должен быть установлен <code>npx</code> (Node.js) или другая команда запуска.</p>';
+  html += `<div class="tool-chips" style="margin-bottom:14px">${MCP_PRESETS.map((p) => `<button class="btn sm" data-action="mcp-preset" data-preset="${p.id}" title="${esc(p.desc)}">${icon('plus')}${esc(p.label)}</button>`).join('')}</div>`;
+  if (!list.length) html += '<div class="list-empty">MCP-серверы не добавлены.<br>Нажмите на готовый шаблон выше или «Добавить MCP-сервер».</div>';
+  html += list.map((m) => {
+    const st = statuses.get(m.id) || { status: 'disconnected' };
+    const connected = st.status === 'connected';
+    const badge = connected ? '<span class="badge green">подключён</span>'
+      : st.status === 'connecting' ? '<span class="badge accent">подключение…</span>'
+      : st.status === 'error' ? '<span class="badge red">ошибка</span>' : '<span class="badge">отключён</span>';
+    const transport = m.transport === 'stdio' ? 'stdio' : m.transport === 'sse' ? 'SSE' : 'HTTP';
+    const cmd = m.transport === 'stdio' ? [m.command, ...(m.args || [])].join(' ') : m.url;
+    const tools = st.tools || [];
+    const extra = connected && tools.length
+      ? `<div class="tool-chips">${tools.slice(0, 10).map((t) => `<span class="tool-chip" title="${esc(t.description || '')}">${esc(t.name)}</span>`).join('')}${tools.length > 10 ? `<span class="tool-chip">+${tools.length - 10}</span>` : ''}</div>`
+      : '';
+    const err = st.error ? `<div class="form-error" style="margin-top:8px;white-space:pre-wrap">${esc(String(st.error).slice(0, 500))}</div>` : '';
+    return itemCard({
+      title: esc(m.name || m.id),
+      badges: `<span class="badge accent">${transport}</span>${badge}${m.enabled === false ? '<span class="badge">выключен</span>' : ''}${m.autoApprove ? `<span class="badge amber">${icon('lock')}без подтверждения</span>` : ''}`,
+      sub: `<code style="word-break:break-all">${esc(cmd)}</code>`,
+      extra: extra + err,
+      disabled: m.enabled === false,
+      actions: `${connected
+        ? `<button class="btn sm" data-action="disconnect-mcp" data-id="${esc(m.id)}">${icon('x')}Отключить</button>`
+        : `<button class="btn sm primary" data-action="connect-mcp" data-id="${esc(m.id)}">${icon('plug')}Подключить</button>`}
+        <button class="btn sm" data-action="edit-mcp" data-id="${esc(m.id)}">${icon('edit')}Изменить</button>
+        <button class="btn sm danger" data-action="del-mcp" data-id="${esc(m.id)}" title="Удалить">${icon('trash')}</button>`,
+    });
+  }).join('');
+  html += `<button class="btn primary" data-action="add-mcp">${icon('plus')}Добавить MCP-сервер</button>`;
+  return html;
+}
+
+function envToText(env) {
+  return Object.entries(env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+}
+function parseEnvText(text) {
+  const out = {};
+  for (const line of String(text || '').split('\n')) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const i = t.indexOf('=');
+    if (i <= 0) continue;
+    const k = t.slice(0, i).trim();
+    let v = t.slice(i + 1).trim();
+    if (v === SECRET_MASK || v === '••••••••') v = SECRET_MASK;
+    if (k) out[k] = v;
+  }
+  return out;
+}
+function emptyMcpForm() {
+  return { id: null, name: '', transport: 'stdio', command: '', args: '', envText: '', cwd: '', url: '', enabled: true, autoStart: true, autoApprove: false, timeout: 30000 };
+}
+function startMcpForm(m, preset) {
+  settingsState.tab = 'mcp';
+  settingsState.editing = m ? m.id : 'new';
+  settingsState.formTitle = m ? 'Редактирование MCP-сервера' : 'Новый MCP-сервер';
+  if (m) {
+    settingsState.form = {
+      id: m.id, name: m.name || '', transport: m.transport || 'stdio', command: m.command || '',
+      args: (m.args || []).join(' '), envText: envToText(m.env), cwd: m.cwd || '', url: m.url || '',
+      enabled: m.enabled !== false, autoStart: m.autoStart !== false, autoApprove: m.autoApprove === true, timeout: m.timeout || 30000,
+    };
+  } else {
+    settingsState.form = emptyMcpForm();
+    if (preset) {
+      settingsState.form.name = preset.name;
+      settingsState.form.command = preset.command;
+      settingsState.form.args = preset.args(state.data || {});
+    }
+  }
+  renderSettingsModal();
+}
+
+function mcpFormHtml() {
+  const f = settingsState.form;
+  const isStdio = f.transport === 'stdio';
+  return `<div class="settings-form">
+    <div class="field-row">
+      <label class="field"><span>Название</span><input id="mf-name" value="${esc(f.name)}" placeholder="Например, Файлы проекта"></label>
+      <label class="field" style="flex:0 0 190px"><span>Транспорт</span><select id="mf-transport">
+        <option value="stdio" ${f.transport === 'stdio' ? 'selected' : ''}>stdio (локальный процесс)</option>
+        <option value="http" ${f.transport === 'http' ? 'selected' : ''}>Streamable HTTP</option>
+        <option value="sse" ${f.transport === 'sse' ? 'selected' : ''}>SSE (устаревший)</option>
+      </select></label>
+    </div>
+    ${isStdio ? `
+      <label class="field"><span>Команда запуска</span><input id="mf-command" class="mono" value="${esc(f.command)}" placeholder="npx" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Аргументы <em>(через пробел, кавычки поддерживаются)</em></span><input id="mf-args" class="mono" value="${esc(f.args)}" placeholder="-y @modelcontextprotocol/server-filesystem /path/to/folder" autocomplete="off" spellcheck="false"></label>
+      <label class="field"><span>Переменные окружения <em>(по одной KEY=VALUE на строку)</em></span><textarea id="mf-env" class="mono" rows="3" placeholder="GITHUB_TOKEN=ghp_…&#10;LOG_LEVEL=info" spellcheck="false" autocomplete="off">${esc(f.envText)}</textarea><span class="field-hint">Секретные значения хранятся на сервере Nexus и в браузер возвращаются в виде ••••••••. Оставьте •••••••• без изменений, чтобы не менять сохранённое значение.</span></label>
+      <label class="field"><span>Рабочий каталог процесса <em>(необязательно)</em></span><input id="mf-cwd" class="mono" value="${esc(f.cwd)}" placeholder="Пусто — каталог сервера Nexus" autocomplete="off" spellcheck="false"></label>
+    ` : `
+      <label class="field"><span>URL MCP-сервера</span><input id="mf-url" class="mono" value="${esc(f.url)}" placeholder="https://example.com/mcp" autocomplete="off" spellcheck="false"></label>
+    `}
+    <div class="field-row">
+      <label class="field" style="flex:0 0 180px"><span>Таймаут, мс</span><input id="mf-timeout" type="number" min="3000" step="1000" value="${esc(f.timeout)}"></label>
+      <div class="field" style="justify-content:flex-end;gap:6px">
+        <label class="checkbox-row"><input type="checkbox" id="mf-enabled" ${f.enabled ? 'checked' : ''}> Включён</label>
+        <label class="checkbox-row"><input type="checkbox" id="mf-autostart" ${f.autoStart ? 'checked' : ''}> Подключать при старте сервера</label>
+        <label class="checkbox-row" title="Инструменты этого сервера будут выполняться без запроса подтверждения"><input type="checkbox" id="mf-autoapprove" ${f.autoApprove ? 'checked' : ''}> Без подтверждения инструментов</label>
+      </div>
+    </div>
+    <div class="form-error hidden" id="settings-error"></div>
+    <div class="form-actions">
+      <button class="btn primary" data-action="save-mcp">${icon('check')}Сохранить и подключить</button>
+      <button class="btn ghost" data-action="settings-back">Отмена</button>
+    </div>
+    <p class="field-hint" style="margin-top:10px">После сохранения Nexus сразу попробует подключиться к серверу и загрузить список его инструментов. Для stdio-серверов команда запускается на машине, где работает Nexus.</p>
+  </div>`;
+}
+
+function syncMcpForm() {
+  const f = settingsState.form;
+  if (!f) return;
+  const set = (id, key) => { const el = $('#' + id); if (el) f[key] = el.value; };
+  const chk = (id, key) => { const el = $('#' + id); if (el) f[key] = el.checked; };
+  set('mf-name', 'name'); set('mf-transport', 'transport');
+  set('mf-command', 'command'); set('mf-args', 'args'); set('mf-env', 'envText'); set('mf-cwd', 'cwd'); set('mf-url', 'url'); set('mf-timeout', 'timeout');
+  chk('mf-enabled', 'enabled'); chk('mf-autostart', 'autoStart'); chk('mf-autoapprove', 'autoApprove');
+}
+
+async function saveMcpForm() {
+  syncMcpForm();
+  const f = settingsState.form;
+  if (!f) return;
+  const btn = $('[data-action="save-mcp"]');
+  setBusy(btn, true);
+  const payload = {
+    name: String(f.name || '').trim() || String(f.command || f.url || 'MCP').trim(),
+    transport: f.transport, command: String(f.command || '').trim(), args: String(f.args || '').trim(),
+    env: parseEnvText(f.envText), cwd: String(f.cwd || '').trim(), url: String(f.url || '').trim(),
+    enabled: Boolean(f.enabled), autoStart: Boolean(f.autoStart), autoApprove: Boolean(f.autoApprove),
+    timeout: Number(f.timeout) || 30000, autoConnect: true,
+  };
+  try {
+    if (payload.transport === 'stdio' && !payload.command) throw new Error('Укажите команду запуска MCP-сервера');
+    if (payload.transport !== 'stdio' && !payload.url) throw new Error('Укажите URL MCP-сервера');
+    let r;
+    if (f.id) r = await api(`/api/mcp/${f.id}`, { method: 'PUT', body: payload });
+    else r = await api('/api/mcp', { method: 'POST', body: payload, timeoutMs: 60000 });
+    await refreshState();
+    // после сохранения остаёмся на форме, если подключение не удалось — показываем ошибку
+    const updated = state.data.mcpServers.find((x) => x.id === (f.id || r.server?.id));
+    const st = updated ? (state.data.mcpStatus || []).find((s) => s.id === updated.id) : null;
+    if (st && st.status === 'error') {
+      settingsState.editing = updated.id; settingsState.formTitle = 'Редактирование MCP-сервера';
+      settingsState.form = { id: updated.id, name: updated.name || '', transport: updated.transport || 'stdio', command: updated.command || '', args: (updated.args || []).join(' '), envText: envToText(updated.env), cwd: updated.cwd || '', url: updated.url || '', enabled: updated.enabled !== false, autoStart: updated.autoStart !== false, autoApprove: updated.autoApprove === true, timeout: updated.timeout || 30000 };
+      renderSettingsModal({ keepScroll: true });
+      showSettingsError('Сервер сохранён, но подключиться не удалось: ' + (st.error || 'неизвестная ошибка') + (st.stderr ? `\n${st.stderr}` : ''));
+      return;
+    }
+    settingsState.editing = null; settingsState.form = null;
+    renderSettingsModal({ keepScroll: true });
+    toast(st && st.status === 'connected' ? `MCP-сервер подключён. Инструментов: ${(st.tools || []).length}` : 'MCP-сервер сохранён', 'ok', 3500);
+  } catch (e) {
+    showSettingsError(e.message);
+    setBusy(btn, false);
+  }
+}
+
+async function connectMcp(id, btn) {
+  setBusy(btn, true);
+  try {
+    const r = await api(`/api/mcp/${id}/connect`, { method: 'POST', timeoutMs: 60000 });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    if (r.status?.status === 'connected') toast(`MCP подключён. Инструментов: ${(r.status.tools || []).length}`, 'ok', 3500);
+    else toast('Не удалось подключиться: ' + (r.status?.error || 'неизвестная ошибка'), 'err', 8000);
+  } catch (e) {
+    setBusy(btn, false);
+    toast(e.message, 'err', 7000);
+  }
+}
+
+async function disconnectMcp(id) {
+  try {
+    await api(`/api/mcp/${id}/disconnect`, { method: 'POST' });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast('MCP-сервер отключён', 'ok', 2000);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function deleteMcp(id) {
+  const m = state.data.mcpServers.find((x) => x.id === id);
+  if (!confirm(`Удалить MCP-сервер «${m?.name || id}»?`)) return;
+  try {
+    await api(`/api/mcp/${id}`, { method: 'DELETE' });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast('MCP-сервер удалён', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function openMcpPreset(presetId) {
+  const p = MCP_PRESETS.find((x) => x.id === presetId);
+  if (p) startMcpForm(null, p);
+}
+
+/* ---------- Плагины ---------- */
+function pluginsHtml() {
+  const list = state.data.pluginsList || [];
+  let html = `<p class="settings-desc">Плагины — это обычные JS-файлы в папке <code>${esc(state.data.pluginsDir || 'plugins')}</code> на сервере Nexus. Каждый плагин добавляет инструменты, которые модель может вызывать. Включённые плагины отмечены переключателем.</p>`;
+  html += list.map((p) => itemCard({
+    title: `${esc(p.name || p.id)}${p.version ? ` <span class="badge">v${esc(p.version)}</span>` : ''}`,
+    badges: p.error ? '<span class="badge red">ошибка загрузки</span>' : (p.enabled ? '<span class="badge green">включён</span>' : '<span class="badge">выключен</span>'),
+    sub: `${esc(p.description || 'Без описания')} <span class="muted">· <code>${esc(p.id)}.js</code></span>`,
+    extra: p.error
+      ? `<pre class="tool-pre" style="margin-top:8px;color:var(--red)">${esc(String(p.error).slice(0, 1200))}</pre>`
+      : (p.tools?.length ? `<div class="tool-chips">${p.tools.map((t) => `<span class="tool-chip" title="${esc(t.description || '')}">${icon('tool')}${esc(t.name)}${t.requiresApproval ? ' 🔒' : ''}</span>`).join('')}</div>` : ''),
+    disabled: !p.enabled,
+    actions: `<button class="btn sm ${p.enabled ? '' : 'primary'}" data-action="toggle-plugin" data-id="${esc(p.id)}" data-enabled="${p.enabled ? 'false' : 'true'}">${icon(p.enabled ? 'x' : 'check')}${p.enabled ? 'Выключить' : 'Включить'}</button>
+      <button class="btn sm" data-action="reload-plugin" data-id="${esc(p.id)}" title="Перезагрузить плагин с диска">${icon('refresh')}</button>
+      <button class="btn sm danger" data-action="del-plugin" data-id="${esc(p.id)}" title="Удалить файл плагина">${icon('trash')}</button>`,
+  })).join('');
+  if (!list.length) html += '<div class="list-empty">В папке плагинов пока нет файлов.<br>Скопируйте туда <code>.js</code>-файл с <code>export default { name, description, tools: [...] }</code> и нажмите «Перезагрузить».</div>';
+  html += `<div class="form-actions" style="margin-top:14px"><button class="btn" data-action="reload-plugins">${icon('refresh')}Перезагрузить все плагины</button></div>
+    <p class="field-hint" style="margin-top:10px">🔒 — инструмент требует подтверждения перед выполнением (по умолчанию). Плагины выполняются на сервере Nexus с его правами — устанавливайте только доверенный код.</p>`;
+  return html;
+}
+
+async function togglePlugin(id, enabled) {
+  try {
+    const r = await api(`/api/plugins/${id}`, { method: 'PATCH', body: { enabled } });
+    const list = r.plugins || [];
+    state.data.pluginsList = list;
+    state.data.plugins = Object.fromEntries(list.map((p) => [p.id, { enabled: p.enabled }]));
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast(enabled ? 'Плагин включён' : 'Плагин выключен', 'ok', 1800);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function reloadPlugins(id, btn) {
+  setBusy(btn, true);
+  try {
+    const r = await api('/api/plugins/reload', { method: 'POST', body: id ? { id } : {}, timeoutMs: 30000 });
+    state.data.pluginsList = r.plugins || [];
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    const broken = (r.plugins || []).filter((p) => p.error).length;
+    toast(broken ? `Плагины перезагружены, с ошибками: ${broken}` : 'Плагины перезагружены', broken ? 'warn' : 'ok', 3000);
+  } catch (e) {
+    toast('Не удалось перезагрузить плагины: ' + e.message, 'err', 6000);
+    setBusy(btn, false);
+  }
+}
+
+async function deletePlugin(id) {
+  const p = (state.data.pluginsList || []).find((x) => x.id === id);
+  if (!confirm(`Удалить файл плагина «${p?.name || id}» с сервера? Плагин будет выключен и удалён из папки plugins.`)) return;
+  try {
+    await api(`/api/plugins/${id}`, { method: 'DELETE' });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast('Плагин удалён', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------- Промпты ---------- */
+function promptsHtml() {
+  const list = state.data.prompts || [];
+  let html = '<p class="settings-desc">Библиотека готовых промптов доступна по кнопке <strong>/</strong> в поле ввода. Нажмите на промпт, чтобы вставить его текст в сообщение.</p>';
+  html += list.map((p) => itemCard({
+    title: esc(p.title || 'Без названия'),
+    sub: esc(String(p.text || '').slice(0, 260)) + (String(p.text || '').length > 260 ? '…' : ''),
+    actions: `<button class="btn sm" data-action="use-prompt" data-id="${esc(p.id)}">${icon('plus')}Вставить</button><button class="btn sm" data-action="edit-prompt" data-id="${esc(p.id)}">${icon('edit')}Изменить</button><button class="btn sm danger" data-action="del-prompt" data-id="${esc(p.id)}" title="Удалить">${icon('trash')}</button>`,
+  })).join('');
+  if (!list.length) html += '<div class="list-empty">Промптов пока нет.</div>';
+  html += `<button class="btn primary" data-action="add-prompt">${icon('plus')}Добавить промпт</button>`;
+  return html;
+}
+function startPromptForm(p) {
+  settingsState.tab = 'prompts';
+  settingsState.editing = p ? p.id : 'new';
+  settingsState.formTitle = p ? 'Редактирование промпта' : 'Новый промпт';
+  settingsState.form = p ? { id: p.id, title: p.title || '', text: p.text || '' } : { id: null, title: '', text: '' };
+  renderSettingsModal();
+}
+function promptFormHtml() {
+  const f = settingsState.form;
+  return `<div class="settings-form">
+    <label class="field"><span>Название</span><input id="prf-title" value="${esc(f.title)}" placeholder="Например, Код-ревью"></label>
+    <label class="field"><span>Текст промпта</span><textarea id="prf-text" rows="7" placeholder="Текст, который будет вставлен в поле ввода…">${esc(f.text)}</textarea></label>
+    <div class="form-error hidden" id="settings-error"></div>
+    <div class="form-actions">
+      <button class="btn primary" data-action="save-prompt">${icon('check')}Сохранить</button>
+      <button class="btn ghost" data-action="settings-back">Отмена</button>
+    </div>
+  </div>`;
+}
+async function savePromptForm() {
+  const f = settingsState.form;
+  if (!f) return;
+  const title = ($('#prf-title')?.value || '').trim();
+  const text = $('#prf-text')?.value || '';
+  if (!title) { showSettingsError('Укажите название промпта'); return; }
+  if (!text.trim()) { showSettingsError('Введите текст промпта'); return; }
+  try {
+    if (f.id) await api(`/api/prompts/${f.id}`, { method: 'PUT', body: { title, text } });
+    else await api('/api/prompts', { method: 'POST', body: { title, text } });
+    await refreshState();
+    settingsState.editing = null; settingsState.form = null;
+    renderSettingsModal({ keepScroll: true });
+    toast('Промпт сохранён', 'ok', 1800);
+  } catch (e) { showSettingsError(e.message); }
+}
+async function deletePrompt(id) {
+  const p = (state.data.prompts || []).find((x) => x.id === id);
+  if (!confirm(`Удалить промпт «${p?.title || id}»?`)) return;
+  try {
+    await api(`/api/prompts/${id}`, { method: 'DELETE' });
+    await refreshState();
+    renderSettingsModal({ keepScroll: true });
+    toast('Промпт удалён', 'ok', 1800);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------- Общие настройки ---------- */
+function generalHtml() {
+  const s = state.data.settings || {};
+  const t = document.documentElement.dataset.theme || s.theme || 'dark';
+  return `<div class="settings-form">
+    <div class="form-section-title">Интерфейс</div>
+    <div class="field-row">
+      <label class="field"><span>Тема оформления</span><select id="gf-theme">
+        <option value="dark" ${t === 'dark' ? 'selected' : ''}>Тёмная</option>
+        <option value="light" ${t === 'light' ? 'selected' : ''}>Светлая</option>
+      </select></label>
+      <label class="field"><span>Поведение клавиши Enter</span><select id="gf-sendOnEnter">
+        <option value="true" ${s.sendOnEnter !== false ? 'selected' : ''}>Enter — отправить, Shift+Enter — новая строка</option>
+        <option value="false" ${s.sendOnEnter === false ? 'selected' : ''}>Ctrl+Enter — отправить, Enter — новая строка</option>
+      </select></label>
+    </div>
+    <div class="form-section-title">Агент и инструменты</div>
+    <label class="checkbox-row"><input type="checkbox" id="gf-autoApprove" ${s.autoApproveTools ? 'checked' : ''}> Авто-подтверждение инструментов по умолчанию <span class="muted">(можно переопределить для каждого чата)</span></label>
+    <label class="checkbox-row"><input type="checkbox" id="gf-showReasoning" ${s.showReasoning !== false ? 'checked' : ''}> Показывать размышления моделей</label>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 200px"><span>Максимум шагов агента</span><input id="gf-maxToolSteps" type="number" min="1" max="30" value="${esc(s.maxToolSteps ?? 12)}"><span class="field-hint">Сколько раз модель может вызвать инструменты за один ответ (1–30).</span></label>
+      <label class="field"><span>Системный промпт по умолчанию</span><textarea id="gf-defaultSystemPrompt" rows="3" placeholder="Например: Ты — полезный ассистент. Отвечай кратко и по делу.">${esc(s.defaultSystemPrompt || '')}</textarea></label>
+    </div>
+    <div class="form-section-title">Параметры генерации по умолчанию</div>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 180px"><span>Температура</span><input id="gf-temperature" type="number" min="0" max="2" step="0.1" value="${esc(s.temperature ?? 0.7)}"></label>
+      <label class="field" style="flex:0 0 220px"><span>Макс. токенов ответа</span><input id="gf-maxTokens" type="number" min="256" step="256" value="${esc(s.maxTokens ?? 4096)}"></label>
+    </div>
+    <div class="form-error hidden" id="settings-error"></div>
+    <div class="form-actions"><button class="btn primary" data-action="save-general">${icon('check')}Сохранить настройки</button></div>
+
+    <div class="form-section-title" style="margin-top:26px">Доступ к серверу Nexus</div>
+    <p class="settings-desc" style="margin-bottom:10px">Ключ доступа запрашивается при подключении к серверу (заголовок <code>X-Access-Token</code>). Если ключ задан, без него API и WebSocket-терминал недоступны. Храните ключ в секрете и используйте HTTPS при работе через интернет.</p>
+    ${s.tokenFromEnv ? `<div class="panel-note">${icon('lock')} Ключ доступа задан переменной окружения <code>NEXUS_ACCESS_TOKEN</code> на сервере. Изменить или удалить его здесь нельзя.</div>` : `
+      <div class="field-row">
+        <label class="field"><span>${s.hasAccessToken ? 'Новый ключ доступа' : 'Ключ доступа'}</span><input id="gf-accessToken" type="password" placeholder="${s.hasAccessToken ? 'Ключ задан — оставьте пустым, чтобы не менять' : 'Пусто — доступ без ключа (только для доверенной локальной сети)'}" autocomplete="new-password" spellcheck="false"><span class="field-hint">${s.hasAccessToken ? `<button class="btn sm ghost" data-action="clear-access-token" style="padding:2px 6px">${icon('trash')}Убрать ключ доступа</button>` : 'После сохранения ключа это устройство продолжит работать — оно уже использует его.'}</span></label>
+      </div>`}
+    <div class="field-row">
+      <label class="field"><span>Адрес сервера Nexus <em>(для этого клиента)</em></span><input id="gf-serverUrl" class="mono" value="${esc(state.serverBase || location.origin)}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <label class="field"><span>Ключ доступа этого клиента</span><input id="gf-clientToken" type="password" value="${esc(state.token)}" placeholder="Необязательно" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="form-actions">
+      <button class="btn" data-action="client-server-apply">${icon('plug')}Переподключиться к серверу</button>
+    </div>
+    <div class="panel-note" style="margin-top:18px">${icon('info')} Версия Nexus AI 1.0.0 · рабочая папка плагинов: <code>${esc(state.data.workspaceDir || '')}</code><br>APK-приложение является клиентом: сам агент, MCP-серверы, SSH и плагины работают на сервере Nexus (компьютер, VPS или Termux).</div>
+  </div>`;
+}
+
+async function saveGeneral() {
+  const s = state.data.settings;
+  const g = (id) => $('#' + id);
+  const btn = $('[data-action="save-general"]');
+  setBusy(btn, true);
+  const payload = {
+    theme: g('gf-theme')?.value === 'light' ? 'light' : 'dark',
+    sendOnEnter: g('gf-sendOnEnter')?.value !== 'false',
+    autoApproveTools: Boolean(g('gf-autoApprove')?.checked),
+    showReasoning: Boolean(g('gf-showReasoning')?.checked),
+    maxToolSteps: Math.min(30, Math.max(1, Number(g('gf-maxToolSteps')?.value) || 12)),
+    defaultSystemPrompt: g('gf-defaultSystemPrompt')?.value || '',
+    temperature: Math.min(2, Math.max(0, Number(g('gf-temperature')?.value) || 0)),
+    maxTokens: Math.max(256, Math.round(Number(g('gf-maxTokens')?.value) || 4096)),
+  };
+  const newToken = g('gf-accessToken')?.value.trim();
+  if (newToken) payload.accessToken = newToken;
+  try {
+    const r = await api('/api/settings', { method: 'PATCH', body: payload });
+    state.data.settings = r.settings;
+    if (newToken) {
+      // Сервер теперь требует новый ключ — обновляем токен этого клиента, чтобы не потерять доступ.
+      state.token = newToken;
+      try { localStorage.setItem('nexus.token', newToken); } catch { /* ignore */ }
+    }
+    applyTheme(payload.theme);
+    updateStreamingUI();
+    renderSettingsModal({ keepScroll: true });
+    toast('Настройки сохранены', 'ok', 1800);
+  } catch (e) {
+    showSettingsError(e.message);
+    setBusy(btn, false);
+  }
+}
+
+async function clearAccessToken() {
+  if (!confirm('Убрать ключ доступа? Сервер станет доступен без ключа всем, кто знает его адрес (в пределах сети).')) return;
+  try {
+    const r = await api('/api/settings', { method: 'PATCH', body: { accessToken: CLEAR } });
+    state.data.settings = r.settings;
+    // если этот клиент использовал тот же ключ — очищаем и его
+    try { localStorage.removeItem('nexus.token'); } catch { /* ignore */ }
+    state.token = '';
+    renderSettingsModal({ keepScroll: true });
+    toast('Ключ доступа убран', 'ok', 2500);
+  } catch (e) { showSettingsError(e.message); }
+}
+
+async function applyClientServer() {
+  const urlRaw = $('#gf-serverUrl')?.value || '';
+  const tok = $('#gf-clientToken')?.value || '';
+  const url = normalizeServerUrl(urlRaw);
+  const prevBase = state.serverBase;
+  const prevToken = state.token;
+  state.serverBase = url === normalizeServerUrl(location.origin) && !isNativePlatform() ? '' : url;
+  state.token = tok.trim();
+  state.connected = false;
+  try {
+    await connectAndLoad();
+    localStorage.setItem('nexus.serverUrl', state.serverBase);
+    localStorage.setItem('nexus.token', state.token);
+    closeSettings();
+    toast('Подключение установлено', 'ok', 2000);
+  } catch (e) {
+    state.serverBase = prevBase;
+    state.token = prevToken;
+    if (e.authRequired) showSettingsError('Сервер требует другой ключ доступа: ' + e.message);
+    else showSettingsError('Не удалось подключиться: ' + e.message);
+  }
+}
+
+async function reconnectFromPill() {
+  try {
+    const info = await api('/api/health', { timeoutMs: 6000 });
+    await refreshState();
+    toast(`Сервер доступен: ${state.serverBase || location.origin} · Nexus ${info.version || ''}`, 'ok', 2500);
+  } catch (e) {
+    if (e.authRequired) showServerScreen('Требуется ключ доступа');
+    else { updateServerPill(false); toast('Нет связи с сервером: ' + e.message, 'err', 5000); showServerScreen(e.message); }
+  }
+}
+
+/* ============================================================
+ *  Командная палитра
+ * ============================================================ */
+function paletteCommands() {
+  const cmds = [
+    { group: 'Чат', title: 'Новый чат', sub: 'Ctrl+N', icon: 'plus', run: () => newChat() },
+    { group: 'Чат', title: 'Перейти к полю ввода', sub: '', icon: 'message', run: () => $('#input')?.focus() },
+    { group: 'Чат', title: 'Выбрать модель', sub: 'Провайдеры и модели', icon: 'sparkles', run: () => toggleModelPopover() },
+    { group: 'Чат', title: 'Библиотека промптов', sub: '', icon: 'message', run: () => togglePromptPopover() },
+    { group: 'Чат', title: 'Настройки текущего чата', sub: 'Системный промпт, температура, экспорт', icon: 'sliders', run: () => toggleConvPopover() },
+    { group: 'Чат', title: 'Экспортировать чат в Markdown', sub: '', icon: 'download', run: () => exportChat() },
+    { group: 'Чат', title: 'Перегенерировать последний ответ', sub: '', icon: 'refresh', run: () => sendMessage(null, { regenerate: true }) },
+    { group: 'Инструменты', title: 'Терминал SSH', sub: 'Открыть правую панель', icon: 'terminal', run: () => openPanel('terminal') },
+    { group: 'Инструменты', title: 'Список инструментов', sub: 'SSH, MCP, плагины', icon: 'tool', run: () => openPanel('tools') },
+    { group: 'Инструменты', title: 'Обновить модели всех провайдеров', sub: '', icon: 'refresh', run: () => { toggleModelPopover(); setTimeout(() => refreshAllModels($('[data-action="refresh-all-models"]')), 80); } },
+    { group: 'Инструменты', title: 'Переподключиться к серверу', sub: 'Проверить связь', icon: 'plug', run: () => reconnectFromPill() },
+    { group: 'Настройки', title: 'Провайдеры и модели', sub: 'Настройки', icon: 'sparkles', run: () => openSettings('providers') },
+    { group: 'Настройки', title: 'SSH-серверы', sub: 'Настройки', icon: 'server', run: () => openSettings('ssh') },
+    { group: 'Настройки', title: 'MCP-серверы', sub: 'Настройки', icon: 'plug', run: () => openSettings('mcp') },
+    { group: 'Настройки', title: 'Плагины', sub: 'Настройки', icon: 'puzzle', run: () => openSettings('plugins') },
+    { group: 'Настройки', title: 'Промпты', sub: 'Настройки', icon: 'message', run: () => openSettings('prompts') },
+    { group: 'Настройки', title: 'Общие настройки', sub: 'Тема, агент, доступ', icon: 'sliders', run: () => openSettings('general') },
+    { group: 'Настройки', title: 'Переключить тему оформления', sub: 'Тёмная / светлая', icon: 'moon', run: () => toggleTheme() },
+  ];
+  for (const c of state.conversations || []) {
+    cmds.push({ group: 'Чаты', title: c.title || 'Новый чат', sub: c.preview || '', icon: c.pinned ? 'pin' : 'message', run: () => openConversation(c.id) });
+  }
+  return cmds;
+}
+
+function closeCommandPalette() {
+  const o = $('#cmdk-overlay');
+  if (o) o.remove();
+}
+
+function openCommandPalette() {
+  if ($('#cmdk-overlay')) return;
+  closePopover();
+  closeSidebar();
+  const overlay = document.createElement('div');
+  overlay.className = 'modal-overlay cmdk-overlay';
+  overlay.id = 'cmdk-overlay';
+  overlay.innerHTML = `<div class="cmdk" role="dialog" aria-modal="true" aria-label="Командная палитра">
+    <div class="cmdk-input-row">${icon('search')}<input id="cmdk-input" placeholder="Команда или чат…" autocomplete="off" spellcheck="false"><kbd>Esc</kbd></div>
+    <div class="cmdk-list" id="cmdk-list"></div>
+    <div class="cmdk-foot"><span><kbd>↑</kbd><kbd>↓</kbd> навигация</span><span><kbd>Enter</kbd> выполнить</span><span><kbd>Esc</kbd> закрыть</span></div>
+  </div>`;
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeCommandPalette(); });
+  $('#modal-root').appendChild(overlay);
+  hydrateIcons(overlay);
+  const input = overlay.querySelector('#cmdk-input');
+  const listEl = overlay.querySelector('#cmdk-list');
+  const all = paletteCommands();
+  let filtered = [];
+  let sel = 0;
+  const render = () => {
+    const q = input.value.trim().toLowerCase();
+    filtered = all.filter((c) => !q || `${c.group} ${c.title} ${c.sub}`.toLowerCase().includes(q) || (c.group === 'Чаты' && q.split(/\s+/).every((w) => `${c.title} ${c.sub}`.toLowerCase().includes(w))));
+    if (sel >= filtered.length) sel = Math.max(0, filtered.length - 1);
+    if (!filtered.length) { listEl.innerHTML = '<div class="pop-empty">Ничего не найдено</div>'; return; }
+    let html = '';
+    let lastGroup = '';
+    filtered.forEach((c, i) => {
+      if (c.group !== lastGroup) { html += `<div class="pop-group">${esc(c.group)}</div>`; lastGroup = c.group; }
+      html += `<button class="cmdk-item ${i === sel ? 'selected' : ''}" data-idx="${i}"><span class="cmdk-ic">${icon(c.icon)}</span><span class="cmdk-text"><strong>${esc(c.title)}</strong>${c.sub ? `<span>${esc(c.sub)}</span>` : ''}</span><span class="cmdk-enter">${icon('chevron-right')}</span></button>`;
+    });
+    listEl.innerHTML = html;
+    const active = listEl.querySelector('.cmdk-item.selected');
+    if (active) active.scrollIntoView({ block: 'nearest' });
+  };
+  const exec = (i) => {
+    const c = filtered[i];
+    if (!c) return;
+    closeCommandPalette();
+    setTimeout(() => { try { c.run(); } catch (e) { toast(e.message || String(e), 'err'); } }, 0);
+  };
+  input.addEventListener('input', () => { sel = 0; render(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (filtered.length) { sel = (sel + 1) % filtered.length; render(); } }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); if (filtered.length) { sel = (sel - 1 + filtered.length) % filtered.length; render(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); exec(sel); }
+  });
+  listEl.addEventListener('mousemove', (e) => {
+    const item = e.target.closest('.cmdk-item');
+    if (item && Number(item.dataset.idx) !== sel) { sel = Number(item.dataset.idx); render(); }
+  });
+  listEl.addEventListener('click', (e) => {
+    const item = e.target.closest('.cmdk-item');
+    if (item) exec(Number(item.dataset.idx));
+  });
+  render();
+  setTimeout(() => input.focus(), 30);
+}
+
+/* ============================================================
+ *  Обработчики действий
+ * ============================================================ */
+const CODE_EXT = { html: 'html', htm: 'html', svg: 'svg', js: 'js', javascript: 'js', ts: 'ts', typescript: 'ts', jsx: 'jsx', tsx: 'tsx', py: 'py', python: 'py', json: 'json', css: 'css', bash: 'sh', sh: 'sh', shell: 'sh', zsh: 'sh', sql: 'sql', yaml: 'yml', yml: 'yml', xml: 'xml', md: 'md', markdown: 'md', go: 'go', rust: 'rs', rs: 'rs', java: 'java', kotlin: 'kt', kt: 'kt', c: 'c', cpp: 'cpp', 'c++': 'cpp', cs: 'cs', php: 'php', ruby: 'rb', rb: 'rb', dockerfile: 'Dockerfile', ini: 'ini', toml: 'toml', diff: 'diff' };
+
+function toggleReasoning(btn) {
+  const box = btn.closest('.reasoning');
+  if (box) box.classList.toggle('open');
+}
+
+function toggleToolCard(el) {
+  const id = el.dataset.toolId;
+  if (!id) return;
+  const card = el.closest('.tool-card');
+  if (!card) return;
+  const willOpen = !card.classList.contains('open');
+  card.classList.toggle('open', willOpen);
+  if (willOpen) { state.ui.openTools.add(id); state.ui.closedTools.delete(id); }
+  else { state.ui.openTools.delete(id); state.ui.closedTools.add(id); }
+}
+
+async function handleAction(action, el, e) {
+  switch (action) {
+    case 'copy-code': {
+      const item = state.codeStore.get(el.dataset.codeId);
+      if (item) { await copyText(item.code, 'Код скопирован'); el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200); }
+      break;
+    }
+    case 'preview-code': openPreview(el.dataset.codeId); break;
+    case 'preview-download': {
+      const item = state.codeStore.get(el.dataset.codeId);
+      if (!item) break;
+      const ext = CODE_EXT[item.lang] || (item.lang ? item.lang.replace(/[^a-z0-9]/gi, '') : 'txt') || 'txt';
+      downloadText(`nexus-code.${ext}`, item.code, 'text/plain;charset=utf-8');
+      break;
+    }
+    case 'close-modal': el.closest('.modal-overlay')?.remove(); break;
+    case 'toggle-reasoning': toggleReasoning(el); break;
+    case 'zoom-image': { const img = el.closest('img'); if (img) openImageModal(img.src); break; }
+    case 'copy-msg': {
+      const m = state.current?.messages?.[Number(el.dataset.index)];
+      if (m) { el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200); await copyText(m.content || '', 'Сообщение скопировано'); }
+      break;
+    }
+    case 'edit-msg': editUserMessage(Number(el.dataset.index)); break;
+    case 'regenerate': sendMessage(null, { regenerate: true }); break;
+    case 'toggle-tool': toggleToolCard(el); break;
+    case 'select-model': chooseModel(el.dataset.provider, el.dataset.model); break;
+    case 'open-model-settings': closePopover(); openSettings('providers'); break;
+    case 'refresh-all-models': refreshAllModels(el); break;
+    case 'conv-pin': togglePin(el.dataset.id); break;
+    case 'conv-del': deleteConversation(el.dataset.id); break;
+    case 'suggest': useSuggestion(Number(el.dataset.idx)); break;
+    case 'remove-attachment': removeAttachment(Number(el.dataset.idx)); break;
+    case 'insert-prompt': insertPrompt(Number(el.dataset.idx)); break;
+    case 'manage-prompts': closePopover(); openSettings('prompts'); break;
+    case 'save-conv-settings': saveConvSettings(); break;
+    case 'export-chat': exportChat(); break;
+    case 'clear-chat': closePopover(); clearCurrentChat(); break;
+    case 'delete-chat': deleteCurrentChat(); break;
+    // настройки
+    case 'settings-tab': {
+      const tab = el.dataset.tab;
+      if (!SETTINGS_TABS.some((t) => t.id === tab)) break;
+      settingsState.tab = tab; settingsState.editing = null; settingsState.form = null; settingsState.formTitle = '';
+      renderSettingsModal();
+      break;
+    }
+    case 'settings-back': settingsState.editing = null; settingsState.form = null; settingsState.formTitle = ''; renderSettingsModal(); break;
+    case 'close-settings': closeSettings(); break;
+    case 'add-provider': startProviderForm(null); break;
+    case 'edit-provider': { const p = state.data.providers.find((x) => x.id === el.dataset.id); if (p) startProviderForm(p); break; }
+    case 'refresh-provider': {
+      if (settingsState.editing !== null) await saveProviderForm(true);
+      else await refreshProvider(el.dataset.id, el);
+      break;
+    }
+    case 'del-provider': deleteProvider(el.dataset.id); break;
+    case 'save-provider': saveProviderForm(false); break;
+    case 'provider-clear-key': syncProviderForm(); if (settingsState.form) { settingsState.form.clearKey = true; settingsState.form.apiKey = ''; settingsState.form.hasKey = false; } renderSettingsModal({ keepScroll: true }); break;
+    case 'provider-undo-clear': syncProviderForm(); if (settingsState.form) { settingsState.form.clearKey = false; settingsState.form.hasKey = Boolean(state.data.providers.find((p) => p.id === settingsState.form.id)?.hasKey); } renderSettingsModal({ keepScroll: true }); break;
+    case 'add-model-chip': addModelChip(); break;
+    case 'del-model-chip': removeModelChip(el.dataset.idx); break;
+    case 'add-ssh': startSshForm(null); break;
+    case 'edit-ssh': { const s = state.data.sshServers.find((x) => x.id === el.dataset.id); if (s) startSshForm(s); break; }
+    case 'test-ssh': testSsh(el.dataset.id, el); break;
+    case 'del-ssh': deleteSsh(el.dataset.id); break;
+    case 'term-ssh': closeSettings(); openTerminalFor(el.dataset.id); break;
+    case 'ssh-auth-type': {
+      syncSshForm();
+      if (settingsState.form) settingsState.form.authType = el.dataset.type === 'key' ? 'key' : 'password';
+      renderSettingsModal({ keepScroll: true });
+      break;
+    }
+    case 'ssh-clear-secret': {
+      syncSshForm();
+      const field = el.dataset.field;
+      if (settingsState.form && field) { settingsState.form.clear[field] = true; settingsState.form[field] = ''; }
+      renderSettingsModal({ keepScroll: true });
+      break;
+    }
+    case 'ssh-undo-clear': {
+      syncSshForm();
+      const field = el.dataset.field;
+      if (settingsState.form && field) settingsState.form.clear[field] = false;
+      renderSettingsModal({ keepScroll: true });
+      break;
+    }
+    case 'save-ssh': saveSshForm(); break;
+    case 'add-mcp': startMcpForm(null, null); break;
+    case 'edit-mcp': { const m = state.data.mcpServers.find((x) => x.id === el.dataset.id); if (m) startMcpForm(m); break; }
+    case 'mcp-preset': openMcpPreset(el.dataset.preset); break;
+    case 'save-mcp': saveMcpForm(); break;
+    case 'connect-mcp': connectMcp(el.dataset.id, el); break;
+    case 'disconnect-mcp': disconnectMcp(el.dataset.id); break;
+    case 'del-mcp': deleteMcp(el.dataset.id); break;
+    case 'toggle-plugin': togglePlugin(el.dataset.id, el.dataset.enabled === 'true'); break;
+    case 'reload-plugin': reloadPlugins(el.dataset.id, el); break;
+    case 'reload-plugins': reloadPlugins(null, el); break;
+    case 'del-plugin': deletePlugin(el.dataset.id); break;
+    case 'add-prompt': startPromptForm(null); break;
+    case 'edit-prompt': { const p = state.data.prompts.find((x) => x.id === el.dataset.id); if (p) startPromptForm(p); break; }
+    case 'del-prompt': deletePrompt(el.dataset.id); break;
+    case 'save-prompt': savePromptForm(); break;
+    case 'use-prompt': {
+      const idx = (state.data.prompts || []).findIndex((p) => p.id === el.dataset.id);
+      if (idx >= 0) { closeSettings(); insertPrompt(idx); }
+      break;
+    }
+    case 'save-general': saveGeneral(); break;
+    case 'clear-access-token': clearAccessToken(); break;
+    case 'client-server-apply': applyClientServer(); break;
+    default: break;
+  }
+}
+
+function bindEvents() {
+  // Клики по действиям
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (el) {
+      e.preventDefault();
+      handleAction(el.dataset.action, el, e).catch((err) => toast(err?.message || String(err), 'err', 5000));
+      return;
+    }
+    const convItem = e.target.closest('#conv-list .conv-item');
+    if (convItem && convItem.dataset.id && convItem.dataset.id !== state.current?.id) openConversation(convItem.dataset.id);
+    const approveBtn = e.target.closest('[data-approve]');
+    if (approveBtn) { decideApproval(approveBtn.dataset.approve); return; }
+    const tabBtn = e.target.closest('.tab[data-panel-tab]');
+    if (tabBtn) { switchPanelTab(tabBtn.dataset.panelTab); return; }
+    if (e.target.closest('#popover-root')) return;
+    if (!e.target.closest('.popover') && !e.target.closest('.active')) closePopover();
+  });
+
+  // Переименование двойным кликом
+  document.addEventListener('dblclick', (e) => {
+    const convItem = e.target.closest('#conv-list .conv-item');
+    if (convItem && !e.target.closest('[data-action]')) renameConversation(convItem.dataset.id);
+  });
+
+  // Закрытие поповеров кликом вне
+  document.addEventListener('mousedown', (e) => {
+    if (!state.popover) return;
+    if (e.target.closest('#popover-root') || e.target.closest('.popover')) return;
+    if (e.target.closest('.active')) return;
+    closePopover();
+  });
+
+  // Кнопки с id
+  $('#btn-new-chat')?.addEventListener('click', () => newChat());
+  $('#btn-settings')?.addEventListener('click', () => openSettings(settingsState.tab || 'providers'));
+  $('#btn-sidebar')?.addEventListener('click', openSidebar);
+  $('#btn-sidebar-close')?.addEventListener('click', closeSidebar);
+  $('#sidebar-backdrop')?.addEventListener('click', closeSidebar);
+  $('#btn-model')?.addEventListener('click', toggleModelPopover);
+  $('#btn-tools-chip')?.addEventListener('click', () => openPanel('tools'));
+  $('#btn-conv-settings')?.addEventListener('click', toggleConvPopover);
+  $('#btn-terminal')?.addEventListener('click', toggleTerminalPanel);
+  $('#btn-cmdk')?.addEventListener('click', openCommandPalette);
+  $('#btn-prompt-lib')?.addEventListener('click', togglePromptPopover);
+  $('#btn-panel-close')?.addEventListener('click', closePanel);
+  $('#panel-backdrop')?.addEventListener('click', closePanel);
+  $('#btn-term-connect')?.addEventListener('click', termToggleConnect);
+  $('#btn-term-clear')?.addEventListener('click', () => { try { state.term?.clear(); } catch { /* ignore */ } });
+  $('#term-server')?.addEventListener('change', (e) => {
+    state.termSelected = e.target.value;
+    state.termServerId = e.target.value;
+    if (state.termWs) disconnectTerminal('Выбран другой сервер — подключитесь заново');
+    setTermStatus('Выберите «Подключить», чтобы открыть сессию.');
+  });
+  $('#server-pill')?.addEventListener('click', reconnectFromPill);
+  $('#btn-server-connect')?.addEventListener('click', async () => {
+    const btn = $('#btn-server-connect');
+    const errEl = $('#server-screen-error');
+    const raw = $('#server-url-input')?.value || '';
+    const url = normalizeServerUrl(raw);
+    if (!url) { errEl.textContent = 'Укажите адрес сервера, например http://192.168.1.10:8787'; errEl.classList.remove('hidden'); return; }
+    state.serverBase = (!isNativePlatform() && url === normalizeServerUrl(location.origin)) ? '' : url;
+    state.token = ($('#server-token-input')?.value || '').trim();
+    setBusy(btn, true);
+    try {
+      await connectAndLoad();
+      try { localStorage.setItem('nexus.serverUrl', state.serverBase); localStorage.setItem('nexus.token', state.token); } catch { /* ignore */ }
+      errEl.classList.add('hidden');
+      toast('Подключено к серверу Nexus', 'ok', 2200);
+    } catch (e) {
+      errEl.textContent = e.authRequired ? 'Сервер требует ключ доступа. Проверьте ключ и попробуйте снова.' : (e.message || String(e));
+      errEl.classList.remove('hidden');
+      updateServerPill(false);
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+  $('#server-url-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); });
+  $('#server-token-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); });
+
+  // Поиск по чатам
+  $('#conv-search')?.addEventListener('input', (e) => { state.search = e.target.value || ''; renderConvList(); });
+
+  // Композер
+  const input = $('#input');
+  input?.addEventListener('input', autosizeInput);
+  input?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      const sendOnEnter = state.data?.settings?.sendOnEnter !== false;
+      const shouldSend = sendOnEnter ? (!e.shiftKey && !e.ctrlKey && !e.metaKey) : (e.ctrlKey || e.metaKey);
+      if (shouldSend) { e.preventDefault(); if (state.streaming) return; sendMessage(); }
+      else if (sendOnEnter && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); if (!state.streaming) sendMessage(); }
+    }
+  });
+  $('#btn-send')?.addEventListener('click', () => { if (state.streaming) stopStream(); else sendMessage(); });
+  $('#btn-attach')?.addEventListener('click', () => $('#file-input')?.click());
+  $('#file-input')?.addEventListener('change', async (e) => { await handleFiles(e.target.files); e.target.value = ''; });
+  $('#conv-autoapprove')?.addEventListener('change', async (e) => {
+    const conv = state.current;
+    if (!conv) { e.target.checked = false; return; }
+    const val = Boolean(e.target.checked);
+    try {
+      await api(`/api/conversations/${conv.id}`, { method: 'PATCH', body: { autoApprove: val } });
+      conv.autoApprove = val;
+      toast(val ? 'Инструменты в этом чате будут выполняться без подтверждения' : 'Подтверждение инструментов включено', 'ok', 2400);
+    } catch (err) { e.target.checked = !val; toast(err.message, 'err'); }
+  });
+
+  // Прокрутка
+  $('#messages')?.addEventListener('scroll', () => {
+    const box = $('#messages');
+    state.stickBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+  });
+
+  // Drag & drop и вставка изображений
+  let dragDepth = 0;
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth += 1; $('#drop-overlay')?.classList.remove('hidden'); });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e) || e.dataTransfer?.types?.length) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+  window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('#drop-overlay')?.classList.add('hidden'); });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault(); dragDepth = 0;
+    $('#drop-overlay')?.classList.add('hidden');
+    if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+  });
+  document.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.some((f) => /^image\//.test(f.type))) {
+      e.preventDefault();
+      handleFiles(files.filter((f) => /^image\//.test(f.type)));
+    }
+  });
+
+  // Клавиатура
+  document.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (e.key === 'Escape') {
+      if ($('#approval-overlay')) return;
+      if ($('#settings-overlay')) { closeSettings(); return; }
+      if ($('#cmdk-overlay')) { closeCommandPalette(); return; }
+      if (state.popover) { closePopover(); return; }
+      const modal = $$('#modal-root .modal-overlay').pop();
+      if (modal) { modal.remove(); return; }
+      if ($('#right-panel')?.classList.contains('open')) { closePanel(); return; }
+      closeSidebar();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); if ($('#cmdk-overlay')) closeCommandPalette(); else openCommandPalette(); return; }
+    if (mod && e.key.toLowerCase() === 'n' && !e.shiftKey && !e.altKey) {
+      // не мешаем браузеру, только если фокус не в поле ввода
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag !== 'input' && tag !== 'textarea') { e.preventDefault(); newChat(); }
+      return;
+    }
+    if (mod && e.key === ',') {
+      e.preventDefault();
+      if ($('#settings-overlay')) closeSettings(); else openSettings(settingsState.tab || 'providers');
+      return;
+    }
+  });
+
+  // Размер окна
+  window.addEventListener('resize', () => {
+    try { if (state.term && $('#right-panel')?.classList.contains('open')) state.fit?.fit(); } catch { /* ignore */ }
+    if (window.innerWidth >= 900) closeSidebar();
+  });
+}
+
+/* ============================================================
+ *  Запуск
+ * ============================================================ */
+async function boot() {
+  try { applyTheme(localStorage.getItem('nexus.theme') || 'dark'); } catch { applyTheme('dark'); }
+  hydrateIcons(document);
+  renderSuggestions();
+  renderAttachments();
+  bindEvents();
+  if (isNativePlatform() && !state.serverBase) {
+    updateServerPill(false);
+    showServerScreen();
+    return;
+  }
+  try {
+    await connectAndLoad();
+  } catch (e) {
+    updateServerPill(false);
+    showServerScreen(e.authRequired ? 'Сервер требует ключ доступа. Введите его ниже.' : (e.message || String(e)));
+  }
+}
+
+boot();

@@ -1,0 +1,147 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const DATA_DIR = process.env.NEXUS_DATA_DIR || path.join(ROOT, 'data');
+export const CONV_DIR = path.join(DATA_DIR, 'conversations');
+export const PLUGINS_DIR = process.env.NEXUS_PLUGINS_DIR || path.join(ROOT, 'plugins');
+export const PUBLIC_DIR = path.join(ROOT, 'public');
+export const WORKSPACE_DIR = process.env.NEXUS_WORKSPACE_DIR || path.join(ROOT, 'workspace');
+export const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+
+export const KEEP = '__KEEP__';
+export const CLEAR = '__CLEAR__';
+export const SECRET_MASK = '••••••••';
+
+export const uid = () => crypto.randomBytes(6).toString('hex');
+
+fs.mkdirSync(CONV_DIR, { recursive: true });
+fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
+
+function defaultConfig() {
+  return {
+    settings: {
+      theme: 'dark',
+      language: 'ru',
+      autoApproveTools: false,
+      maxToolSteps: 12,
+      showReasoning: true,
+      sendOnEnter: true,
+      defaultSystemPrompt: '',
+      temperature: 0.7,
+      maxTokens: 4096,
+      accessToken: '',
+    },
+    providers: [
+      { id: 'openai', name: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: '', enabled: true, models: [
+        { id: 'gpt-4o' }, { id: 'gpt-4o-mini' }, { id: 'gpt-4.1' }, { id: 'o4-mini' },
+      ] },
+      { id: 'anthropic', name: 'Anthropic', type: 'anthropic', baseUrl: 'https://api.anthropic.com', apiKey: '', enabled: true, models: [
+        { id: 'claude-sonnet-4-5' }, { id: 'claude-opus-4-1' }, { id: 'claude-3-5-haiku-latest' },
+      ] },
+      { id: 'gemini', name: 'Google Gemini', type: 'openai', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', apiKey: '', enabled: true, models: [
+        { id: 'gemini-2.5-pro' }, { id: 'gemini-2.5-flash' },
+      ] },
+      { id: 'openrouter', name: 'OpenRouter', type: 'openai', baseUrl: 'https://openrouter.ai/api/v1', apiKey: '', enabled: true, models: [] },
+      { id: 'deepseek', name: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', enabled: true, models: [
+        { id: 'deepseek-chat' }, { id: 'deepseek-reasoner' },
+      ] },
+      { id: 'groq', name: 'Groq', type: 'openai', baseUrl: 'https://api.groq.com/openai/v1', apiKey: '', enabled: true, models: [] },
+      { id: 'ollama', name: 'Ollama (локально)', type: 'ollama', baseUrl: 'http://127.0.0.1:11434', apiKey: '', enabled: true, models: [] },
+      { id: 'lmstudio', name: 'LM Studio (локально)', type: 'openai', baseUrl: 'http://127.0.0.1:1234/v1', apiKey: '', enabled: true, models: [] },
+    ],
+    sshServers: [],
+    mcpServers: [],
+    plugins: {},
+    prompts: [
+      { id: 'p-explain', title: 'Объясни просто', text: 'Объясни это простыми словами, как для новичка, с примерами.' },
+      { id: 'p-review', title: 'Ревью кода', text: 'Сделай подробное ревью кода: баги, безопасность, производительность, читаемость. Предложи исправления.' },
+      { id: 'p-summary', title: 'Кратко резюмируй', text: 'Сделай краткое структурированное резюме по пунктам.' },
+    ],
+  };
+}
+
+function deepMergeDefaults(target, defaults) {
+  for (const [k, v] of Object.entries(defaults)) {
+    if (target[k] === undefined) {
+      target[k] = structuredClone(v);
+    } else if (v && typeof v === 'object' && !Array.isArray(v) && target[k] && typeof target[k] === 'object' && !Array.isArray(target[k])) {
+      deepMergeDefaults(target[k], v);
+    }
+  }
+  return target;
+}
+
+let config = null;
+
+export function loadConfig() {
+  if (config) return config;
+  if (fs.existsSync(CONFIG_FILE)) {
+    try {
+      config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    } catch (e) {
+      console.error('[config] Не удалось прочитать config.json, используются значения по умолчанию:', e.message);
+      config = defaultConfig();
+    }
+    deepMergeDefaults(config, defaultConfig());
+  } else {
+    config = defaultConfig();
+    saveConfig();
+  }
+  return config;
+}
+
+export function saveConfig() {
+  const tmp = CONFIG_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, CONFIG_FILE);
+}
+
+export function getConfig() {
+  return config || loadConfig();
+}
+
+/** Секреты никогда не покидают сервер: заменяем на пустую строку + флаг наличия. */
+export function publicProvider(p) {
+  return { ...p, apiKey: '', hasKey: Boolean(p.apiKey) };
+}
+
+export function publicSsh(s) {
+  return { ...s, password: '', passphrase: '', privateKey: '', hasPassword: Boolean(s.password), hasPassphrase: Boolean(s.passphrase), hasPrivateKey: Boolean(s.privateKey) };
+}
+
+export function publicMcp(m) {
+  const env = m.env || {};
+  return { ...m, env: Object.fromEntries(Object.keys(env).map((k) => [k, env[k] ? SECRET_MASK : ''])) };
+}
+
+/** Применяет входящие секретные поля к существующему объекту, учитывая KEEP/CLEAR. */
+export function applySecrets(existing, incoming, fields) {
+  const out = { ...incoming };
+  for (const f of fields) {
+    const v = incoming[f];
+    if (v === undefined || v === null || v === KEEP) {
+      out[f] = existing ? existing[f] : '';
+    } else if (v === CLEAR) {
+      out[f] = '';
+    }
+  }
+  return out;
+}
+
+export function publicState() {
+  const c = getConfig();
+  const token = process.env.NEXUS_ACCESS_TOKEN || c.settings.accessToken || '';
+  return {
+    settings: { ...c.settings, accessToken: '', hasAccessToken: Boolean(token), tokenFromEnv: Boolean(process.env.NEXUS_ACCESS_TOKEN) },
+    providers: c.providers.map(publicProvider),
+    sshServers: c.sshServers.map(publicSsh),
+    mcpServers: c.mcpServers.map(publicMcp),
+    plugins: c.plugins,
+    prompts: c.prompts,
+    workspaceDir: WORKSPACE_DIR,
+    pluginsDir: PLUGINS_DIR,
+  };
+}

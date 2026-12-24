@@ -1,0 +1,382 @@
+import express from 'express';
+import {
+  getConfig, saveConfig, publicState, publicProvider, publicSsh, publicMcp,
+  applySecrets, uid, KEEP, CLEAR, SECRET_MASK, WORKSPACE_DIR,
+} from './config.js';
+import * as store from './store.js';
+import * as providers from './providers.js';
+import * as ssh from './ssh.js';
+import { handleChat, resolveApproval, stopChat } from './chat.js';
+import { buildRegistry } from './tools.js';
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+function applyMcpEnv(existing, incoming) {
+  const out = {};
+  for (const [k, v] of Object.entries(incoming || {})) {
+    if (!k) continue;
+    if (v === SECRET_MASK) out[k] = existing?.env?.[k] || '';
+    else out[k] = String(v ?? '');
+  }
+  return out;
+}
+
+export function createRoutes({ mcp, plugins, workspaceDir }) {
+  const r = express.Router();
+  const deps = { getConfig, mcp, plugins, workspaceDir };
+
+  r.get('/health', (req, res) => {
+    res.json({ ok: true, name: 'Nexus AI', version: '1.0.0', authRequired: Boolean(process.env.NEXUS_ACCESS_TOKEN || getConfig().settings.accessToken) });
+  });
+
+  r.get('/state', (req, res) => {
+    res.json({
+      ...publicState(),
+      mcpStatus: mcp.allStatus(),
+      pluginsList: plugins.list(),
+      sshDefaults: { workspaceDir },
+    });
+  });
+
+  r.get('/tools', (req, res) => {
+    const cfg = getConfig();
+    const registry = buildRegistry({ cfg: { ...cfg, _workspaceDir: workspaceDir }, mcp, plugins });
+    res.json({
+      tools: registry.tools.map((t) => ({
+        name: t.name, title: t.title, description: t.description, source: t.source, requiresApproval: Boolean(t.requiresApproval),
+      })),
+    });
+  });
+
+  // ---------- Настройки ----------
+  r.patch('/settings', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const b = req.body || {};
+    const s = cfg.settings;
+    const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration'];
+    const numKeys = ['maxToolSteps', 'temperature', 'maxTokens'];
+    for (const k of boolKeys) if (b[k] !== undefined) s[k] = Boolean(b[k]);
+    for (const k of numKeys) if (b[k] !== undefined && !Number.isNaN(Number(b[k]))) s[k] = Number(b[k]);
+    if (b.theme === 'dark' || b.theme === 'light') s.theme = b.theme;
+    if (b.defaultSystemPrompt !== undefined) s.defaultSystemPrompt = String(b.defaultSystemPrompt ?? '');
+    if (b.accessToken !== undefined) {
+      if (b.accessToken === CLEAR) s.accessToken = '';
+      else if (typeof b.accessToken === 'string' && b.accessToken.trim()) s.accessToken = b.accessToken.trim();
+    }
+    saveConfig();
+    res.json({ settings: publicState().settings });
+  }));
+
+  // ---------- Провайдеры ----------
+  r.post('/providers', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const b = req.body || {};
+    const p = {
+      id: uid(),
+      name: String(b.name || 'Провайдер').trim(),
+      type: b.type === 'anthropic' ? 'anthropic' : b.type === 'ollama' ? 'ollama' : 'openai',
+      baseUrl: String(b.baseUrl || '').trim(),
+      apiKey: String(b.apiKey || ''),
+      enabled: b.enabled !== false,
+      headers: b.headers && typeof b.headers === 'object' ? b.headers : {},
+      models: Array.isArray(b.models) ? b.models.filter((m) => m?.id).map((m) => ({ ...m, id: String(m.id).trim() })) : [],
+    };
+    if (!p.baseUrl) return res.status(400).json({ error: 'Укажите Base URL' });
+    cfg.providers.push(p);
+    saveConfig();
+    res.json({ provider: publicProvider(p) });
+  }));
+
+  r.put('/providers/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const existing = cfg.providers.find((p) => p.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Провайдер не найден' });
+    const b = req.body || {};
+    const merged = applySecrets(existing, { ...existing, ...b }, ['apiKey']);
+    const updated = {
+      ...merged,
+      id: existing.id,
+      name: String(merged.name || existing.name).trim(),
+      type: ['openai', 'anthropic', 'ollama'].includes(merged.type) ? merged.type : 'openai',
+      baseUrl: String(merged.baseUrl || '').trim(),
+      enabled: merged.enabled !== false,
+      headers: merged.headers && typeof merged.headers === 'object' ? merged.headers : {},
+      models: Array.isArray(merged.models) ? merged.models.filter((m) => m?.id).map((m) => ({ ...m, id: String(m.id).trim(), name: m.name ? String(m.name) : undefined })) : existing.models,
+    };
+    Object.assign(existing, updated);
+    saveConfig();
+    res.json({ provider: publicProvider(existing) });
+  }));
+
+  r.delete('/providers/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const idx = cfg.providers.findIndex((p) => p.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ error: 'Провайдер не найден' });
+    cfg.providers.splice(idx, 1);
+    saveConfig();
+    res.json({ ok: true });
+  }));
+
+  r.post('/providers/:id/models/refresh', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const p = cfg.providers.find((x) => x.id === req.params.id);
+    if (!p) return res.status(404).json({ error: 'Провайдер не найден' });
+    try {
+      const found = await providers.listModels(p);
+      const old = new Map((p.models || []).map((m) => [m.id, m]));
+      // Сохраняем ручные метаданные (vision, reasoning, contextWindow, name) для известных моделей
+      p.models = found.map((m) => {
+        const prev = old.get(m.id) || {};
+        return { ...prev, ...m, name: prev.name || undefined };
+      });
+      saveConfig();
+      res.json({ ok: true, count: found.length, provider: publicProvider(p) });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  }));
+
+  // ---------- SSH ----------
+  const sshFields = ['password', 'passphrase', 'privateKey'];
+
+  r.post('/ssh', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const b = req.body || {};
+    if (!b.host || !b.username) return res.status(400).json({ error: 'Укажите хост и пользователя' });
+    const s = {
+      id: uid(),
+      name: String(b.name || b.host).trim(),
+      host: String(b.host).trim(),
+      port: Number(b.port) || 22,
+      username: String(b.username).trim(),
+      authType: b.authType === 'key' ? 'key' : 'password',
+      password: String(b.password || ''),
+      privateKeyPath: String(b.privateKeyPath || '').trim(),
+      privateKey: String(b.privateKey || ''),
+      passphrase: String(b.passphrase || ''),
+      defaultDir: String(b.defaultDir || '').trim(),
+      timeout: Number(b.timeout) || 15000,
+    };
+    cfg.sshServers.push(s);
+    saveConfig();
+    res.json({ server: publicSsh(s) });
+  }));
+
+  r.put('/ssh/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const existing = cfg.sshServers.find((s) => s.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Сервер не найден' });
+    const b = req.body || {};
+    const merged = applySecrets(existing, { ...existing, ...b }, sshFields);
+    Object.assign(existing, merged, {
+      id: existing.id,
+      name: String(merged.name || merged.host).trim(),
+      host: String(merged.host).trim(),
+      port: Number(merged.port) || 22,
+      username: String(merged.username).trim(),
+      authType: merged.authType === 'key' ? 'key' : 'password',
+      privateKeyPath: String(merged.privateKeyPath || '').trim(),
+      defaultDir: String(merged.defaultDir || '').trim(),
+    });
+    saveConfig();
+    res.json({ server: publicSsh(existing) });
+  }));
+
+  r.delete('/ssh/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const idx = cfg.sshServers.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ error: 'Сервер не найден' });
+    cfg.sshServers.splice(idx, 1);
+    saveConfig();
+    res.json({ ok: true });
+  }));
+
+  r.post('/ssh/:id/test', wrap(async (req, res) => {
+    const server = getConfig().sshServers.find((s) => s.id === req.params.id);
+    if (!server) return res.status(404).json({ error: 'Сервер не найден' });
+    try {
+      const info = await ssh.testConnection(server);
+      res.json(info);
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  }));
+
+  // ---------- MCP ----------
+  const parseArgs = (args) => {
+    if (Array.isArray(args)) return args.map(String).filter((a) => a !== '');
+    if (typeof args === 'string' && args.trim()) {
+      // простой разбор строки с поддержкой кавычек
+      const out = []; let cur = ''; let quote = null;
+      for (const ch of args.trim()) {
+        if (quote) { if (ch === quote) quote = null; else cur += ch; }
+        else if (ch === '"' || ch === "'") quote = ch;
+        else if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ''; } }
+        else cur += ch;
+      }
+      if (cur) out.push(cur);
+      return out;
+    }
+    return [];
+  };
+
+  const normMcp = (b, existing) => ({
+    id: existing?.id || uid(),
+    name: String(b.name || b.command || b.url || 'MCP').trim(),
+    transport: ['stdio', 'http', 'sse'].includes(b.transport) ? b.transport : 'stdio',
+    command: String(b.command || '').trim(),
+    args: parseArgs(b.args),
+    env: applyMcpEnv(existing, b.env),
+    cwd: String(b.cwd || '').trim(),
+    url: String(b.url || '').trim(),
+    headers: b.headers && typeof b.headers === 'object' ? b.headers : (existing?.headers || {}),
+    enabled: b.enabled !== false,
+    autoStart: b.autoStart !== false,
+    autoApprove: b.autoApprove === true,
+    timeout: Number(b.timeout) || 30000,
+  });
+
+  r.post('/mcp', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const b = req.body || {};
+    const m = normMcp(b, null);
+    if (m.transport === 'stdio' && !m.command) return res.status(400).json({ error: 'Укажите команду запуска' });
+    if (m.transport !== 'stdio' && !m.url) return res.status(400).json({ error: 'Укажите URL' });
+    cfg.mcpServers.push(m);
+    saveConfig();
+    let status = mcp.statusOf(m.id);
+    if (b.autoConnect !== false) status = await mcp.connect(m.id);
+    res.json({ server: publicMcp(m), status });
+  }));
+
+  r.put('/mcp/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const existing = cfg.mcpServers.find((s) => s.id === req.params.id);
+    if (!existing) return res.status(404).json({ error: 'MCP-сервер не найден' });
+    const b = req.body || {};
+    const updated = normMcp({ ...existing, ...b }, existing);
+    const wasConnected = mcp.statusOf(existing.id).status === 'connected';
+    Object.assign(existing, updated);
+    saveConfig();
+    // После изменения конфигурации переподключаем сервер, чтобы применить новые параметры.
+    if (wasConnected || (b.autoConnect !== false && existing.enabled !== false)) {
+      await mcp.disconnect(existing.id);
+      await mcp.connect(existing.id);
+    }
+    res.json({ server: publicMcp(existing), status: mcp.statusOf(existing.id) });
+  }));
+
+  r.delete('/mcp/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const idx = cfg.mcpServers.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ error: 'MCP-сервер не найден' });
+    await mcp.remove(req.params.id);
+    cfg.mcpServers.splice(idx, 1);
+    saveConfig();
+    res.json({ ok: true });
+  }));
+
+  r.post('/mcp/:id/connect', wrap(async (req, res) => {
+    if (!getConfig().mcpServers.find((s) => s.id === req.params.id)) return res.status(404).json({ error: 'MCP-сервер не найден' });
+    const status = await mcp.connect(req.params.id);
+    res.json({ status });
+  }));
+
+  r.post('/mcp/:id/disconnect', wrap(async (req, res) => {
+    await mcp.disconnect(req.params.id);
+    res.json({ status: mcp.statusOf(req.params.id) });
+  }));
+
+  // ---------- Плагины ----------
+  r.get('/plugins', (req, res) => res.json({ plugins: plugins.list() }));
+
+  r.post('/plugins/reload', wrap(async (req, res) => {
+    const list = await plugins.reload(req.body?.id);
+    saveConfig();
+    res.json({ plugins: list });
+  }));
+
+  r.patch('/plugins/:id', wrap(async (req, res) => {
+    plugins.setEnabled(req.params.id, req.body?.enabled !== false);
+    saveConfig();
+    res.json({ plugins: plugins.list() });
+  }));
+
+  r.delete('/plugins/:id', wrap(async (req, res) => {
+    const list = await plugins.remove(req.params.id);
+    saveConfig();
+    res.json({ plugins: list });
+  }));
+
+  // ---------- Промпты ----------
+  r.post('/prompts', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const p = { id: uid(), title: String(req.body?.title || 'Без названия').trim(), text: String(req.body?.text || '') };
+    cfg.prompts.push(p);
+    saveConfig();
+    res.json({ prompt: p });
+  }));
+
+  r.put('/prompts/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const p = cfg.prompts.find((x) => x.id === req.params.id);
+    if (!p) return res.status(404).json({ error: 'Промпт не найден' });
+    if (req.body?.title !== undefined) p.title = String(req.body.title).trim();
+    if (req.body?.text !== undefined) p.text = String(req.body.text);
+    saveConfig();
+    res.json({ prompt: p });
+  }));
+
+  r.delete('/prompts/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    cfg.prompts = cfg.prompts.filter((x) => x.id !== req.params.id);
+    saveConfig();
+    res.json({ ok: true });
+  }));
+
+  // ---------- Диалоги ----------
+  r.get('/conversations', (req, res) => res.json({ conversations: store.listConversations() }));
+
+  r.post('/conversations', wrap(async (req, res) => {
+    const conv = store.createConversation({ model: req.body?.model || null, systemPrompt: req.body?.systemPrompt, title: req.body?.title });
+    res.json({ conversation: conv });
+  }));
+
+  r.get('/conversations/:id', wrap(async (req, res) => {
+    const conv = store.getConversation(req.params.id);
+    if (!conv) return res.status(404).json({ error: 'Диалог не найден' });
+    res.json({ conversation: conv });
+  }));
+
+  r.patch('/conversations/:id', wrap(async (req, res) => {
+    const patch = {};
+    const b = req.body || {};
+    for (const k of ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'messages', 'usage']) if (b[k] !== undefined) patch[k] = b[k];
+    const conv = store.updateConversation(req.params.id, patch);
+    if (!conv) return res.status(404).json({ error: 'Диалог не найден' });
+    res.json({ conversation: conv });
+  }));
+
+  r.delete('/conversations/:id', wrap(async (req, res) => {
+    stopChat(req.params.id);
+    store.deleteConversation(req.params.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- Чат ----------
+  r.post('/chat', wrap(async (req, res) => {
+    await handleChat(req, res, deps, req.body || {});
+  }));
+
+  r.post('/chat/approve', (req, res) => {
+    const { approvalId, decision } = req.body || {};
+    const ok = resolveApproval(approvalId, decision);
+    res.json({ ok });
+  });
+
+  r.post('/chat/stop', (req, res) => {
+    res.json({ ok: stopChat(req.body?.conversationId) });
+  });
+
+  return r;
+}

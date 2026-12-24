@@ -1,0 +1,32 @@
+{
+  "name": "nexus-ai",
+  "version": "1.0.0",
+  "description": "Nexus AI — универсальный AI-клиент: модели, MCP, SSH, плагины",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "vendor": "node scripts/vendor.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/core": "^6.2.4",
+    "@highlightjs/cdn-assets": "^11.13.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "dompurify": "^3.5.2",
+    "express": "^4.22.3",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.4",
+    "ssh2": "^2.0.0",
+    "ws": "^8.23.4",
+    "xterm": "^5.3.0",
+    "xterm-addon-fit": "^0.8.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.4"
+  }
+}
