@@ -400,6 +400,10 @@ svg { display: block; }
 .attachment button:hover { color: var(--red); }
 .attachment button svg { width: 11px; height: 11px; }
 .composer-meta { max-width: var(--chat-max); margin: 6px auto 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--text-faint); padding: 0 6px; }
+.work-ind { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 999px; background: var(--sheen), var(--accent-soft); border: 1px solid var(--accent-border); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+.work-ind svg { width: 13px; height: 13px; }
+.work-ind:hover { background: var(--bg-hover); }
+.work-actions { display: flex; align-items: flex-end; gap: 8px; padding-bottom: 4px; }
 #composer-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .switch-label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; white-space: nowrap; flex-shrink: 0; }
 .switch-label input { display: none; }
@@ -1205,6 +1209,7 @@ body::after {
   #model-name { max-width: 100%; }
   .composer-meta #composer-hint { display: none; }
   .composer-meta { justify-content: flex-end; }
+  .composer-meta .work-ind { flex-shrink: 0; }
 
   /* Удобные для касания элементы и поля без авто-зума */
   .btn { min-height: 40px; }

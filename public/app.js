@@ -9,6 +9,7 @@ const ICONS = {
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
   search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
@@ -241,6 +242,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  Состояние
  * ============================================================ */
 const state = {
+  workUntil: null, // автономная работа: timestamp дедлайна (UTC) или null
+  workTimer: null,
   serverBase: localStorage.getItem('nexus.serverUrl') || '',
   serverMode: localStorage.getItem('nexus.serverMode') || '',
   sshAuth: 'password',
@@ -1495,6 +1498,77 @@ async function reloadCurrentConversation() {
   requestAnimationFrame(() => scrollToBottom(false));
 }
 
+/* ============================================================
+ *  Режим автономной работы: агент работает до заданного времени МСК
+ * ============================================================ */
+const MSK_OFFSET_MS = 3 * 3600e3; // UTC+3, без сезонных переходов
+function mskTimeString(ts = Date.now()) {
+  return new Date(ts + MSK_OFFSET_MS).toISOString().slice(11, 16);
+}
+function nextMskDeadline(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  const utcHour = (h + 24 - 3) % 24;
+  const now = Date.now();
+  for (let day = 0; day <= 1; day++) {
+    const d = new Date();
+    d.setUTCHours(utcHour, min, 0, 0);
+    d.setUTCDate(d.getUTCDate() + day);
+    if (d.getTime() > now + 60e3) return d.getTime();
+  }
+  return null;
+}
+function startWorkMode(hhmm) {
+  const deadline = nextMskDeadline(hhmm);
+  if (!deadline) { toast('Укажите время до которого работать, например 09:00', 'warn', 4000); return; }
+  stopWorkMode(true);
+  state.workUntil = deadline;
+  const mins = Math.max(1, Math.round((deadline - Date.now()) / 60e3));
+  toast(`Автономная работа до ${String(hhmm).trim()} МСК (~${mins} мин)`, 'ok', 3500);
+  updateWorkIndicator();
+}
+function stopWorkMode(silent = false) {
+  state.workUntil = null;
+  if (state.workTimer) { clearTimeout(state.workTimer); state.workTimer = null; }
+  updateWorkIndicator();
+  if (!silent) toast('Автономная работа остановлена', 'ok', 2200);
+}
+function updateWorkIndicator() {
+  const el = $('#work-ind');
+  if (!el) return;
+  if (!state.workUntil) { el.classList.add('hidden'); return; }
+  const left = state.workUntil - Date.now();
+  if (left <= 0) { stopWorkMode(true); toast('Автономная работа завершена: время истекло', 'ok', 3500); return; }
+  const hhmm = mskTimeString(state.workUntil);
+  let hours = Math.floor(left / 3600e3);
+  let mins = Math.round((left % 3600e3) / 60e3);
+  if (mins === 60) { hours++; mins = 0; }
+  const leftStr = hours > 0 ? `${hours} ч ${mins} мин` : `${Math.max(1, mins)} мин`;
+  const t = $('#work-ind-text');
+  if (t) t.textContent = `до ${hhmm} МСК · ${leftStr}`;
+  el.classList.remove('hidden');
+}
+function buildWorkPing() {
+  const untilH = mskTimeString(state.workUntil);
+  const left = Math.max(1, Math.round((state.workUntil - Date.now()) / 60e3));
+  return `[СИСТЕМНОЕ УВЕДОМЛЕНИЕ · режим автономной работы]\nСейчас ${mskTimeString()} МСК. Ты обязан продолжать работу до ${untilH} МСК (осталось ~${left} мин).\nЕсли текущая задача завершена — не останавливайся: проанализируй проект, найди, что ещё можно улучшить, добавить или доработать, и продолжай работу. Каждый этап доводи до конца (код, тесты, проверка результата).\nЗавершить работу можно только когда наступит ${untilH} МСК.`;
+}
+function maybeScheduleWorkPing(convId, delayMs = 2500) {
+  if (!state.workUntil) return;
+  if (Date.now() >= state.workUntil) { stopWorkMode(true); toast('Автономная работа завершена: время истекло', 'ok', 3500); return; }
+  if (state.workTimer) clearTimeout(state.workTimer);
+  state.workTimer = setTimeout(async () => {
+    state.workTimer = null;
+    if (!state.workUntil) return;
+    if (state.current?.id !== convId) return; // пользователь перешёл в другой чат
+    if (state.streaming) { maybeScheduleWorkPing(convId); return; }
+    if (Date.now() >= state.workUntil) { stopWorkMode(true); toast('Автономная работа завершена: время истекло', 'ok', 3500); return; }
+    await sendMessage(buildWorkPing());
+  }, delayMs);
+}
+
 async function sendMessage(textOverride, { regenerate = false, cont = false } = {}) {
   if (state.streaming) return;
   if (!state.current) await newChat();
@@ -1573,6 +1647,7 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
       }
     }
   } finally {
+    const wasAborted = state.abortRequested;
     state.streaming = false;
     state.abortController = null;
     state.abortRequested = false;
@@ -1592,6 +1667,12 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
         state.pendingError = null;
       }
       loadConversations().catch(() => {});
+    }
+    // Режим автономной работы: если время не вышло — пинаем агента дальше
+    if (state.workUntil) {
+      if (wasAborted) { stopWorkMode(true); toast('Автономная работа остановлена (Стоп)', 'warn', 3000); }
+      else maybeScheduleWorkPing(convId);
+      updateWorkIndicator();
     }
   }
 }
@@ -1828,6 +1909,15 @@ function toggleConvPopover() {
       <label class="field"><span>Макс. токенов ответа</span><input id="cs-maxtokens" type="number" min="256" step="256" value="${conv.maxTokens ?? ''}" placeholder="${esc(s.maxTokens ?? 4096)}"></label>
     </div>
     <label class="checkbox-row"><input type="checkbox" id="cs-autoapprove" ${auto ? 'checked' : ''}> Авто-подтверждение инструментов</label>
+    <div class="form-section-title">Автономная работа</div>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 150px"><span>Работать до (МСК)</span><input id="cs-work" type="time" value="${state.workUntil ? mskTimeString(state.workUntil) : ''}"></label>
+      <div class="work-actions">
+        <button class="btn sm" data-action="start-work">${icon('zap')}Включить</button>
+        ${state.workUntil ? `<button class="btn sm danger" data-action="stop-work">${icon('x')}Стоп</button>` : ''}
+      </div>
+    </div>
+    <p class="field-hint">Агент будет работать до указанного времени по МСК без остановки: когда он решит, что закончил, ему придёт системное уведомление «продолжай работать до ЧЧ:ММ МСК — улучшай и добавляй», и он продолжит. Кнопка «Стоп» и остановка генерации отключают режим.</p>
     <div class="form-actions">
       <button class="btn primary sm" data-action="save-conv-settings">${icon('check')}Сохранить</button>
       <button class="btn sm ghost" data-action="export-chat">${icon('download')}Экспорт .md</button>
@@ -3332,6 +3422,8 @@ async function handleAction(action, el, e) {
     case 'insert-prompt': insertPrompt(Number(el.dataset.idx)); break;
     case 'manage-prompts': closePopover(); openSettings('prompts'); break;
     case 'save-conv-settings': saveConvSettings(); break;
+    case 'start-work': startWorkMode($('#cs-work')?.value || ''); closePopover(); break;
+    case 'stop-work': stopWorkMode(); closePopover(); break;
     case 'export-chat': exportChat(); break;
     case 'clear-chat': closePopover(); clearCurrentChat(); break;
     case 'delete-chat': deleteCurrentChat(); break;
@@ -3449,6 +3541,8 @@ function bindEvents() {
   $('#btn-new-chat')?.addEventListener('click', () => newChat());
   $('#btn-settings')?.addEventListener('click', () => openSettings(settingsState.tab || 'providers'));
   $('#btn-theme-toggle')?.addEventListener('click', toggleTheme);
+  $('#work-ind')?.addEventListener('click', () => stopWorkMode());
+  setInterval(() => { if (state.workUntil) updateWorkIndicator(); }, 30e3);
   $('#btn-sidebar')?.addEventListener('click', openSidebar);
   $('#btn-sidebar-close')?.addEventListener('click', closeSidebar);
   $('#sidebar-backdrop')?.addEventListener('click', closeSidebar);
