@@ -260,6 +260,10 @@ const state = {
   abortController: null,
   abortRequested: false,
   live: null, // { segments: [], draft: {...} }
+  liveStatus: null, // живой статус хода от сервера: { status, toolName, detail, since, step }
+  liveAttach: null, // переподключение к чужому/своему ходу: { convId, abort }
+  finalStatus: null, // краткий финальный статус («Готово · N шагов»), показывается ~6 с
+  turnStartedAt: null,
   approvals: [],
   activeApproval: null,
   popover: null,
@@ -329,6 +333,8 @@ async function resumeAfterBackground() {
     if (paused) {
       if (state.current?.id) {
         try { await reloadCurrentConversation(); } catch { /* связь ещё не восстановлена */ }
+        // Ход мог жить на сервере всё это время — подключаемся обратно вживую
+        checkRunningStream(state.current.id).catch(() => {});
       }
       toast('Связь восстановлена', 'ok', 2000);
     }
@@ -719,23 +725,35 @@ function toolCallsHtml(tools) {
   }).join('')}</div>`;
 }
 
+// Ход агента — это ОДНО сообщение: шаги и вызовы инструментов группируются в один блок,
+// как в OpenCode. Дополнения (kind: 'extra') ход не разрывают.
 function normalizeRender(messages) {
   const items = [];
+  let run = null;
+  const flush = () => { if (run) { items.push(run); run = null; } };
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (m.role === 'user') { items.push({ kind: 'user', msg: m, index: i }); continue; }
-    if (m.role === 'assistant') {
-      const toolMap = new Map();
-      let j = i + 1;
-      while (j < messages.length && messages[j].role === 'tool') { toolMap.set(messages[j].toolCallId, messages[j]); j++; }
-      const tools = (m.toolCalls || []).map((tc) => {
-        const t = toolMap.get(tc.id);
-        return { ...tc, result: t?.content, isError: t?.isError, status: t ? (t.status || (t.isError ? 'error' : 'ok')) : (tc.result !== undefined ? tc.status : 'skipped'), durationMs: t?.durationMs };
-      });
-      items.push({ kind: 'assistant', msg: m, tools, index: i });
-      i = j - 1;
+    if (m.role === 'user') {
+      if (m.kind === 'extra') { items.push({ kind: 'extra', msg: m, index: i }); continue; }
+      flush();
+      items.push({ kind: 'user', msg: m, index: i });
+      continue;
     }
+    if (m.role !== 'assistant') continue; // tool-результаты собираются ниже
+    const toolMap = new Map();
+    let j = i + 1;
+    while (j < messages.length && messages[j].role === 'tool') { toolMap.set(messages[j].toolCallId, messages[j]); j++; }
+    const tools = (m.toolCalls || []).map((tc) => {
+      const t = toolMap.get(tc.id);
+      return { ...tc, result: t?.content, isError: t?.isError, status: t ? (t.status || (t.isError ? 'error' : 'ok')) : (tc.result !== undefined ? tc.status : 'skipped'), durationMs: t?.durationMs };
+    });
+    if (!run) run = { kind: 'run', msgs: [], tools: [], index: i, lastIndex: i };
+    run.msgs.push(m);
+    run.tools.push(...tools);
+    run.lastIndex = i;
+    i = j - 1;
   }
+  flush();
   return items;
 }
 
@@ -753,32 +771,48 @@ function userMsgHtml(m, index) {
   </div>`;
 }
 
-function assistantMsgHtml({ msg, tools = [], streaming = false, draft = false, live = false, index = -1, canRegenerate = false, canContinue = false }) {
-  const model = msg.model || (live ? state.currentModel : null);
+/** Дополнение задания, отправленное по ходу работы. */
+function extraMsgHtml(m) {
+  return `<div class="msg user extra-msg"><div class="msg-body"><div class="bubble extra-bubble">${icon('edit')}<span class="extra-label">Дополнение · агент учтёт на ближайшем шаге</span><div class="bubble-text">${esc(m.content || '')}</div></div></div></div>`;
+}
+
+/** Единое сообщение-ход: все шаги агента и инструменты в одном блоке (как в OpenCode). */
+function assistantRunHtml({ run, streaming = false, live = false, canRegenerate = false, canContinue = false }) {
+  const msgs = run.msgs || [];
+  if (!msgs.length) return '';
+  const last = msgs[msgs.length - 1];
+  const model = last.model || (live ? state.currentModel : null);
   const modelLabel = model?.modelId || '';
+  const agentName = [...msgs].reverse().find((m) => m.agent)?.agent || 'ИИ';
   const showReasoning = state.data?.settings?.showReasoning !== false;
-  const hasReasoning = showReasoning && Boolean(msg.reasoning);
-  const reasoningOpen = streaming && hasReasoning;
-  let h = `<div class="msg assistant ${msg.error ? 'error' : ''} ${draft ? 'draft' : ''}" data-id="${esc(msg.id || '')}">`;
+  const reasoningText = msgs.map((m) => m.reasoning || '').filter(Boolean).join('\n\n');
+  const hasReasoning = showReasoning && Boolean(reasoningText);
+  const contentMsgs = msgs.filter((m) => m.content);
+  const tools = run.tools || [];
+  const hasAny = hasReasoning || contentMsgs.length > 0 || tools.length > 0;
+  let h = `<div class="msg assistant ${last.error ? 'error' : ''}" data-id="${esc(last.id || '')}">`;
   h += `<div class="avatar">${icon('logo')}</div><div class="msg-body">`;
-  h += `<div class="msg-head"><strong>${esc(msg.agent || 'ИИ')}</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
-  if (msg.aborted) h += '<span class="badge amber">остановлено</span>';
+  h += `<div class="msg-head"><strong>${esc(agentName)}</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
+  if (msgs.length > 1) h += `<span class="badge">${msgs.length} ${msgs.length < 5 ? 'шага' : 'шагов'}</span>`;
+  if (last.aborted) h += '<span class="badge amber">остановлено</span>';
   if (live && tools.some((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending')) h += '<span class="badge accent">агент</span>';
   h += '</div>';
   if (hasReasoning) {
-    h += `<div class="reasoning ${reasoningOpen ? 'open' : ''} ${streaming ? 'streaming' : ''}"><button class="reasoning-toggle" data-action="toggle-reasoning">${icon('chevron-right')}<span class="r-label">Размышления</span></button><div class="reasoning-body">${esc(msg.reasoning)}</div></div>`;
+    h += `<div class="reasoning ${streaming ? 'open streaming' : ''}"><button class="reasoning-toggle" data-action="toggle-reasoning">${icon('chevron-right')}<span class="r-label">Размышления</span></button><div class="reasoning-body">${esc(reasoningText)}</div></div>`;
   }
-  if (msg.content) h += `<div class="md ${streaming ? 'stream-cursor' : ''}">${renderMarkdown(msg.content)}</div>`;
+  for (const m of contentMsgs) {
+    h += `<div class="md ${streaming && m === last ? 'stream-cursor' : ''}">${renderMarkdown(m.content)}</div>`;
+  }
   if (tools.length) h += toolCallsHtml(tools);
-  if (streaming && !msg.content && !hasReasoning && !tools.length) h += '<div class="typing-dots"><i></i><i></i><i></i></div>';
-  if (msg.error) h += `<div class="msg-error">${icon('alert')}<div><strong>Ошибка</strong><br>${esc(msg.error)}</div></div>`;
-  if (!draft && !live) {
-    const usage = msg.usage ? `${msg.usage.promptTokens || 0} → ${msg.usage.completionTokens || 0} ток.` : '';
+  if (streaming && !hasAny) h += '<div class="typing-dots"><i></i><i></i><i></i></div>';
+  if (last.error) h += `<div class="msg-error">${icon('alert')}<div><strong>Ошибка</strong><br>${esc(last.error)}</div></div>`;
+  if (!live) {
+    const usage = last.usage ? `${last.usage.promptTokens || 0} → ${last.usage.completionTokens || 0} ток.` : '';
     h += `<div class="msg-actions">
-      ${msg.content ? `<button class="act-btn" data-action="copy-msg" data-index="${index}" title="Скопировать ответ">${icon('copy')}Копировать</button>` : ''}
+      ${last.content ? `<button class="act-btn" data-action="copy-msg" data-index="${run.lastIndex}" title="Скопировать ответ">${icon('copy')}Копировать</button>` : ''}
       ${canRegenerate ? `<button class="act-btn" data-action="regenerate" title="Сгенерировать ответ заново">${icon('refresh')}Заново</button>` : ''}
       ${canContinue ? `<button class="act-btn" data-action="continue-msg" title="Продолжить генерацию">${icon('play')}Продолжить</button>` : ''}
-      <button class="act-btn" data-action="del-msg" data-index="${index}" title="Удалить сообщение">${icon('trash')}</button>
+      <button class="act-btn" data-action="del-msg" data-index="${run.lastIndex}" title="Удалить">${icon('trash')}</button>
       ${usage ? `<span class="usage">${usage}</span>` : ''}
     </div>`;
   }
@@ -797,28 +831,33 @@ function renderMessages(opts = {}) {
   let html = '';
   for (const item of normalized) {
     if (item.kind === 'user') html += userMsgHtml(item.msg, item.index);
-    else html += assistantMsgHtml({
-      msg: item.msg, tools: item.tools, index: item.index,
-      canRegenerate: item.index === lastAssistantIndex && !state.streaming,
-      canContinue: item.index === lastAssistantIndex && !state.streaming && !item.msg.error && Boolean(item.msg.content),
+    else if (item.kind === 'extra') html += extraMsgHtml(item.msg);
+    else html += assistantRunHtml({
+      run: item,
+      canRegenerate: item.lastIndex === lastAssistantIndex && !state.streaming,
+      canContinue: item.lastIndex === lastAssistantIndex && !state.streaming && !item.msgs[item.msgs.length - 1].error && Boolean(item.msgs[item.msgs.length - 1].content),
     });
   }
   let liveVisible = false;
   if (state.live) {
-    for (const seg of state.live.segments) {
-      liveVisible = true;
-      html += assistantMsgHtml({ msg: seg, tools: msgTools(seg.toolCalls), streaming: false, live: true });
-    }
+    // Живой ход — тоже ОДНО сообщение: завершённые шаги + текущий черновик
+    const segs = state.live.segments || [];
     const d = state.live.draft;
-    if (d) {
+    const runMsgs = [...segs];
+    if (d) runMsgs.push(d);
+    const runTools = [];
+    for (const s of segs) runTools.push(...(s.toolCalls || []));
+    if (d) runTools.push(...(d.toolCalls || []));
+    if (runMsgs.length) {
       liveVisible = true;
-      html += assistantMsgHtml({ msg: d, tools: d.toolCalls || [], streaming: true, draft: true, live: true });
+      html += assistantRunHtml({ run: { kind: 'run', msgs: runMsgs, tools: runTools, lastIndex: -1 }, streaming: true, live: true });
     }
   }
   // Прерванный ответ: последнее сообщение — от пользователя и ничего не генерируется.
   // Так бывает, когда приложение закрыли во время генерации — предлагаем продолжить.
+  // Дополнение (kind: 'extra') — не вопрос, заметку о нём не показываем.
   const lastMsg = msgs[msgs.length - 1];
-  if (!state.streaming && !state.live && lastMsg && lastMsg.role === 'user') {
+  if (!state.streaming && !state.live && lastMsg && lastMsg.role === 'user' && lastMsg.kind !== 'extra') {
     html += `<div class="msg-error resume-note">${icon('alert')}<div><strong>Ответ не был получен</strong><br>Генерация прервалась (приложение закрыли или связь оборвалась).<div class="resume-actions"><button class="btn sm primary" data-action="regenerate">${icon('refresh')}Сгенерировать ответ</button></div></div></div>`;
   }
   box.innerHTML = html;
@@ -831,9 +870,6 @@ function renderMessages(opts = {}) {
   }
   updateTitle();
 }
-
-// draft.toolCalls уже содержит поля результата (result/status/...), эта функция — просто копия для единообразия
-function msgTools(toolCalls) { return toolCalls || []; }
 
 function scrollToBottom(force = false) {
   const box = $('#messages');
@@ -1176,12 +1212,14 @@ function renderAll() {
 }
 
 async function openConversation(id) {
-  if (state.streaming) await stopStreamAndWait();
+  // Клиент лишь отцепляется от хода — генерация на сервере продолжает работать
+  detachLiveUI();
   closePopover(); clearApprovals(); closeSidebar();
   try {
     const { conversation } = await api(`/api/conversations/${id}`);
     state.current = conversation;
     state.live = null;
+    state.liveStatus = null;
     try { localStorage.setItem('nexus.lastConv', id); } catch { /* ignore */ }
     if (findModel(conversation.model)) {
       state.currentModel = { providerId: conversation.model.providerId, modelId: conversation.model.modelId };
@@ -1190,6 +1228,8 @@ async function openConversation(id) {
       state.currentModel = autoPickModel() || pickDefaultModel();
     }
     renderAll();
+    // Если в этом чате уже идёт ход (наш или автономки) — подключаемся к нему вживую
+    checkRunningStream(id).catch(() => {});
     renderConvList();
     setSidebarTab('chats');
     state.stickBottom = true;
@@ -1200,7 +1240,7 @@ async function openConversation(id) {
 }
 
 async function newChat() {
-  if (state.streaming) await stopStreamAndWait();
+  detachLiveUI(); // ход на сервере не отменяем — только отцепляемся от него
   closePopover(); closeSidebar();
   if (state.current && (state.current.messages || []).length === 0) { $('#input')?.focus(); return; }
   try {
@@ -1494,9 +1534,12 @@ function updateDraftReasoning() {
 
 function handleChatEvent(ev) {
   const convId = state.current?.id;
+  // События чужого хода (пользователь переключил чат до отцепления) — игнорируем
+  if (state.liveAttach && convId && state.liveAttach.convId !== convId) return;
   switch (ev.type) {
     case 'start':
       state.live = { segments: [], draft: emptyDraft() };
+      state.turnStartedAt = Date.now();
       renderMessages();
       scrollToBottom(true);
       break;
@@ -1580,13 +1623,40 @@ function handleChatEvent(ev) {
     case 'notice':
       toast(ev.text || '', 'info', 4000);
       break;
+    case 'live': {
+      // Живой статус хода от сервера: думает / инструмент / ждёт подтверждения
+      state.liveStatus = ev.live || null;
+      updateLiveStatusBar();
+      break;
+    }
+    case 'extra': {
+      // Дополнение задания принято сервером — фиксируем в истории
+      const msgs = state.current?.messages;
+      if (msgs && ev.message) {
+        const m = ev.message;
+        const lastEx = msgs[msgs.length - 1];
+        if (lastEx?.kind === 'extra' && lastEx.role === 'user' && lastEx.content === m.content) msgs[msgs.length - 1] = m;
+        else msgs.push(m);
+        renderMessages();
+        scrollToBottom(false);
+      }
+      break;
+    }
+    case 'idle':
+      break;
     case 'error':
+      showFinalStatus('Ошибка: ' + (ev.message || 'неизвестная').slice(0, 90), 'error', 'alert');
       toast('Ошибка: ' + (ev.message || 'неизвестная'), 'err', 7000);
       break;
     case 'aborted':
+      showFinalStatus('Остановлено', 'aborted', 'x');
       break;
-    case 'done':
+    case 'done': {
+      const steps = (state.live?.segments?.length || 0) + 1;
+      const dur = state.turnStartedAt ? fmtElapsed(Date.now() - state.turnStartedAt) : '';
+      showFinalStatus(`Готово · ${steps} ${steps === 1 ? 'шаг' : 'шага'}${dur ? ' · ' + dur : ''}`);
       break;
+    }
     default:
       break;
   }
@@ -1676,8 +1746,164 @@ function updateWorkIndicator() {
 }
 function buildWorkPing() { /* пинг делает сервер (автономка серверная) */ }
 
+/* ============================================================
+ *  Живой ход: подключение к серверной генерации, статус, дополнения
+ *  (как в OpenCode: ход живёт на сервере, клиент лишь наблюдает,
+ *  может дополнить задание по ходу и остановить)
+ * ============================================================ */
+
+/** Отцепить клиент от хода (НЕ отменяя генерацию на сервере). */
+function detachLiveUI() {
+  if (state.liveAttach?.abort) { try { state.liveAttach.abort(); } catch { /* ignore */ } }
+  state.liveAttach = null;
+  if (state.abortController && !state.abortRequested) { try { state.abortController.abort(); } catch { /* ignore */ } }
+  state.streaming = false;
+  state.live = null;
+  state.liveStatus = null;
+  updateStreamingUI();
+  updateLiveStatusBar();
+}
+
+/** Есть ли на сервере идущий ход для чата? Если да — подключаемся вживую. */
+async function checkRunningStream(convId) {
+  let info = null;
+  try {
+    const st = await api(`/api/chat/status?conversationId=${encodeURIComponent(convId)}`);
+    info = st?.stream || null;
+  } catch { return null; }
+  if (info?.active) {
+    if (state.liveAttach?.convId === convId) return info;
+    if (state.current?.id !== convId) return info; // пользователь уже ушёл из чата
+    attachToRun(convId, info);
+  }
+  return info;
+}
+
+/** Подключение к идущему серверному ходу: догоняем пропущенное и смотрим вживую. */
+async function attachToRun(convId, info) {
+  detachLiveUI();
+  state.streaming = true;
+  state.live = { segments: [], draft: emptyDraft() };
+  state.liveStatus = info?.live || null;
+  state.turnStartedAt = info?.startedAt || Date.now();
+  state.stickBottom = true;
+  clearApprovals();
+  updateStreamingUI();
+  updateLiveStatusBar();
+  renderMessages();
+  scrollToBottom(true);
+  const ctrl = new AbortController();
+  state.liveAttach = { convId, abort: () => ctrl.abort() };
+  const headers = {};
+  if (state.token) headers['X-Access-Token'] = state.token;
+  try {
+    const res = await fetch(apiUrl(`/api/chat/events?conversationId=${encodeURIComponent(convId)}`), { headers, signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    await readSSE(res, handleChatEvent);
+  } catch { /* тихо: следующая проверка состояния подтянет */ }
+  finally {
+    const wasAborted = state.abortRequested;
+    state.abortRequested = false;
+    const wasAttach = state.liveAttach?.convId === convId;
+    if (wasAttach) state.liveAttach = null;
+    state.streaming = false;
+    state.live = null;
+    state.liveStatus = null;
+    clearApprovals();
+    updateStreamingUI();
+    updateLiveStatusBar();
+    if (state.current?.id === convId) {
+      try { await reloadCurrentConversation(); } catch { /* ignore */ }
+      loadConversations().catch(() => {});
+    }
+    // Нажали ■ во время хода автономки — останавливаем и её
+    if (wasAborted && state.workUntil) {
+      stopWorkMode(true);
+      toast('Автономная работа остановлена (Стоп)', 'warn', 3000);
+    }
+  }
+}
+
+/** Дополнение задания по ходу работы — ход не прерывается (как «steer» в OpenCode). */
+async function sendSteer(textOverride) {
+  const conv = state.current;
+  if (!conv) return;
+  const input = $('#input');
+  const text = textOverride !== undefined && textOverride !== null ? String(textOverride) : input.value.trim();
+  if (!text) { toast('Напишите текст дополнения — он попадёт к агенту на ближайшем шаге', 'info', 3200); return; }
+  try {
+    await api('/api/chat/extra', { method: 'POST', body: JSON.stringify({ conversationId: conv.id, text }), timeoutMs: 8000 });
+    input.value = '';
+    autosizeInput();
+    state.pendingAttachments = [];
+    renderAttachments();
+    conv.messages.push({ id: 'local-x-' + uid(), role: 'user', kind: 'extra', content: text, createdAt: new Date().toISOString() });
+    renderMessages();
+    scrollToBottom(false);
+    toast('Дополнение передано — агент учтёт его на ближайшем шаге', 'ok', 2600);
+  } catch (e) {
+    toast(e.message, 'err', 4000);
+  }
+}
+
+const LIVE_STATUS_LABEL = {
+  thinking: 'Думает',
+  writing: 'Пишет ответ',
+  tool: 'Работает с инструментом',
+  awaiting: 'Ждёт подтверждения',
+  done: 'Готово',
+  error: 'Ошибка',
+  aborted: 'Остановлено',
+};
+
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(s / 60);
+  return m > 0 ? `${m}:${String(s % 60).padStart(2, '0')}` : `${s} с`;
+}
+
+/** Единая строка статуса хода: «Думает · шаг 2 · 1:32». Обновляется раз в секунду. */
+function updateLiveStatusBar() {
+  const el = $('#live-status');
+  if (!el) return;
+  const txt = $('#live-status-text');
+  const final = state.finalStatus;
+  if (!state.streaming) {
+    if (final && Date.now() - final.at < 6000) {
+      el.className = 'live-status show ' + (final.cls || 'done');
+      el.querySelector('.ls-ic').innerHTML = icon(final.icon || 'check');
+      if (txt) txt.textContent = final.text;
+      return;
+    }
+    if (final && Date.now() - final.at >= 6000) state.finalStatus = null;
+    el.className = 'live-status hidden';
+    return;
+  }
+  const st = state.liveStatus || {};
+  const label = LIVE_STATUS_LABEL[st.status] || 'Работает';
+  const step = st.step ? ` · шаг ${st.step}` : '';
+  let detail = '';
+  if (st.status === 'tool' && (st.toolName || st.detail)) detail = ` · ${[st.toolName, st.detail].filter(Boolean).join(': ')}`;
+  else if (st.status === 'awaiting' && st.toolName) detail = ` · ${st.toolName}`;
+  else if (st.status === 'error' && st.detail) detail = ` · ${st.detail}`;
+  const elapsed = state.turnStartedAt ? fmtElapsed(Date.now() - state.turnStartedAt) : '';
+  el.className = 'live-status show ' + (st.status || 'thinking');
+  el.querySelector('.ls-ic').innerHTML = icon(st.status === 'awaiting' ? 'lock' : st.status === 'error' ? 'alert' : 'loader');
+  if (txt) txt.textContent = `${label}${step}${detail}${elapsed ? ' · ' + elapsed : ''}`;
+}
+
+function showFinalStatus(text, cls = 'done', iconId = 'check') {
+  state.finalStatus = { text, cls, icon: iconId, at: Date.now() };
+  updateLiveStatusBar();
+}
+
+
 async function sendMessage(textOverride, { regenerate = false, cont = false } = {}) {
-  if (state.streaming) return;
+  // Во время работы можно ДОПОЛНЯТЬ задание, не прерывая ход (как в OpenCode)
+  if (state.streaming) {
+    if (!regenerate && !cont) return sendSteer(textOverride);
+    return; // «заново»/«продолжить» во время хода недоступны
+  }
   if (!state.current) await newChat();
   const conv = state.current;
   if (!conv) return;
@@ -1718,6 +1944,7 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
   state.live = null;
   state.stickBottom = true;
   state.streaming = true;
+  state.turnStartedAt = Date.now();
   state.abortRequested = false;
   state.pendingError = null;
   const ctrl = new AbortController();
@@ -1774,6 +2001,13 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
         state.pendingError = null;
       }
       loadConversations().catch(() => {});
+      // Связь падала на секунды (сеть/сон вкладки): ход на сервере мог жить дальше —
+      // переподключаемся к нему вживую вместо «ответ пропал»
+      if (state.networkPaused || state.backgroundDrop) {
+        state.networkPaused = false;
+        state.backgroundDrop = false;
+        checkRunningStream(convId).catch(() => {});
+      }
     }
     // Режим автономной работы — сервер пингует агента сам; клиент только показывает индикатор
     if (state.workUntil) {
@@ -1815,9 +2049,10 @@ function updateStreamingUI() {
   if (hint) {
     const s = state.data?.settings || {};
     hint.textContent = state.streaming
-      ? 'Идёт генерация… нажмите ■, чтобы остановить'
+      ? 'Работает… ■ — остановить · напишите и нажмите Enter — дополнит задание по ходу'
       : (s.sendOnEnter === false ? 'Ctrl+Enter — отправить · Enter — новая строка' : 'Enter — отправить · Shift+Enter — новая строка');
   }
+  updateLiveStatusBar();
 }
 
 /* ============================================================
@@ -2013,6 +2248,12 @@ function toggleConvPopover() {
     <div class="field-row">
       <label class="field"><span>Температура</span><input id="cs-temp" type="number" min="0" max="2" step="0.1" value="${conv.temperature ?? ''}" placeholder="${esc(s.temperature ?? 0.7)}"></label>
       <label class="field"><span>Макс. токенов ответа</span><input id="cs-maxtokens" type="number" min="256" step="256" value="${conv.maxTokens ?? ''}" placeholder="${esc(s.maxTokens ?? 4096)}"></label>
+      <label class="field"><span>Раздумия модели</span><select id="cs-reasoning">
+        <option value="" ${!conv.reasoningEffort ? 'selected' : ''}>По умолчанию</option>
+        <option value="high" ${conv.reasoningEffort === 'high' ? 'selected' : ''}>Высокие — глубокие размышления</option>
+        <option value="medium" ${conv.reasoningEffort === 'medium' ? 'selected' : ''}>Средние</option>
+        <option value="low" ${conv.reasoningEffort === 'low' ? 'selected' : ''}>Низкие — быстрые ответы</option>
+      </select><span class="field-hint">Для моделей с режимом размышлений (GLM, GPT-o, DeepSeek R). Высокие — дольше, но качественнее.</span></label>
     </div>
     <div class="form-section-title">Агент</div>
     <label class="field"><span>Профиль поведения чата</span><select id="cs-agent">
@@ -2052,6 +2293,8 @@ async function saveConvSettings() {
   const mt = $('#cs-maxtokens')?.value.trim();
   patch.temperature = t === '' ? null : Math.min(2, Math.max(0, Number(t)));
   patch.maxTokens = mt === '' ? null : Math.max(64, Math.round(Number(mt)));
+  const re = $('#cs-reasoning')?.value || '';
+  patch.reasoningEffort = ['high', 'medium', 'low'].includes(re) ? re : null;
   if (Number.isNaN(patch.temperature)) patch.temperature = null;
   if (Number.isNaN(patch.maxTokens)) patch.maxTokens = null;
   try {
@@ -3761,10 +4004,16 @@ function bindEvents() {
   $('#btn-new-chat')?.addEventListener('click', () => newChat());
   $('#btn-settings')?.addEventListener('click', () => openSettings(settingsState.tab || 'providers'));
   $('#btn-theme-toggle')?.addEventListener('click', toggleTheme);
-  $('#work-ind')?.addEventListener('click', () => stopWorkMode());
+  $('#work-ind')?.addEventListener('click', () => {
+    // Чип выглядит как статус — случайный тап не должен убивать работу агента
+    const left = state.workUntil ? Math.round((state.workUntil - Date.now()) / 60e3) : 0;
+    if (left > 0 && confirm(`Остановить автономную работу?\n\nОсталось работать: ~${left} мин. Агент закончит текущий ход и остановится.`)) stopWorkMode();
+  });
   initSidebarTabs();
   setInterval(() => { if (state.workUntil) updateWorkIndicator(); syncWorkStatus(); }, 30e3);
   syncWorkStatus();
+  // Секундный тикер живого статуса хода («Думает · шаг 2 · 1:32»)
+  setInterval(() => { if (state.streaming || state.finalStatus) updateLiveStatusBar(); }, 1000);
   // Нативные системные отступы (Android): env() в WebView отдаёт 0, поэтому
   // спрашиваем реальный insets у нативного плагина уже после загрузки страницы
   try {
@@ -3864,11 +4113,17 @@ function bindEvents() {
     if (e.key === 'Enter' && !e.isComposing) {
       const sendOnEnter = state.data?.settings?.sendOnEnter !== false;
       const shouldSend = sendOnEnter ? (!e.shiftKey && !e.ctrlKey && !e.metaKey) : (e.ctrlKey || e.metaKey);
-      if (shouldSend) { e.preventDefault(); if (state.streaming) return; sendMessage(); }
-      else if (sendOnEnter && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); if (!state.streaming) sendMessage(); }
+      if (shouldSend) { e.preventDefault(); sendMessage(); }
+      else if (sendOnEnter && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); sendMessage(); }
     }
   });
-  $('#btn-send')?.addEventListener('click', () => { if (state.streaming) stopStream(); else sendMessage(); });
+  $('#btn-send')?.addEventListener('click', () => {
+    if (state.streaming) {
+      // Есть текст → дополнить задание по ходу; пусто → остановить ход
+      if (($('#input')?.value.trim() || state.pendingAttachments?.length)) sendMessage();
+      else stopStream();
+    } else sendMessage();
+  });
   $('#btn-attach')?.addEventListener('click', () => $('#file-input')?.click());
   $('#file-input')?.addEventListener('change', async (e) => { await handleFiles(e.target.files); e.target.value = ''; });
   $('#btn-prompt-file')?.addEventListener('click', () => $('#prompt-file-input')?.click());

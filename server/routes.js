@@ -8,7 +8,7 @@ import {
 import * as store from './store.js';
 import * as providers from './providers.js';
 import * as ssh from './ssh.js';
-import { handleChat, resolveApproval, stopChat } from './chat.js';
+import { handleChat, resolveApproval, stopChat, getStreamInfo, subscribeStream, addStreamExtra } from './chat.js';
 import { startAutowork, stopAutowork, getAutoworkStatus } from './autowork.js';
 import { buildRegistry } from './tools.js';
 import { listOpenCodeSessions, readOpenCodeSession } from './opencode.js';
@@ -412,6 +412,8 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     const patch = {};
     const b = req.body || {};
     for (const k of ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'agentId', 'messages', 'usage']) if (b[k] !== undefined) patch[k] = b[k];
+    if (['low', 'medium', 'high'].includes(b.reasoningEffort)) patch.reasoningEffort = b.reasoningEffort;
+    else if (b.reasoningEffort === null || b.reasoningEffort === '') patch.reasoningEffort = null;
     const conv = store.updateConversation(req.params.id, patch);
     if (!conv) return res.status(404).json({ error: 'Диалог не найден' });
     res.json({ conversation: conv });
@@ -497,6 +499,54 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
 
   r.post('/chat/stop', (req, res) => {
     res.json({ ok: stopChat(req.body?.conversationId) });
+  });
+
+  // ----- Живой ход: сервер владеет генерацией, клиенты лишь подписываются -----
+  // Статус хода (для опроса при открытии чата / переподключении)
+  r.get('/chat/status', (req, res) => {
+    res.json({ stream: getStreamInfo(req.query?.conversationId), autowork: getAutoworkStatus() });
+  });
+
+  // Дополнение задания по ходу работы (как «steer» в OpenCode) — модель увидит
+  // его на ближайшем шаге, ход НЕ прерывается
+  r.post('/chat/extra', (req, res) => {
+    const b = req.body || {};
+    if (!b.conversationId || !String(b.text || '').trim()) return res.status(400).json({ error: 'Укажите conversationId и text' });
+    const ok = addStreamExtra(b.conversationId, b.text);
+    if (!ok) return res.status(409).json({ error: 'Сейчас агент не работает — отправьте обычным сообщением' });
+    res.json({ ok: true });
+  });
+
+  // Подписка на события хода: переподключившийся клиент догоняет всё пропущенное
+  r.get('/chat/events', (req, res) => {
+    const convId = req.query?.conversationId;
+    const afterSeq = Number(req.query?.afterSeq || 0) || 0;
+    if (!convId) return res.status(400).json({ error: 'Укажите conversationId' });
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders?.();
+    const write = (obj) => {
+      if (res.writableEnded || res.destroyed) return;
+      try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { /* ignore */ }
+    };
+    if (!getStreamInfo(convId)) { write({ type: 'idle' }); try { res.end(); } catch { /* ignore */ } return; }
+    let ended = false;
+    const end = () => { if (ended) return; ended = true; try { res.end(); } catch { /* ignore */ } };
+    const unsub = subscribeStream(convId, {
+      afterSeq,
+      onEvent: (ev) => {
+        write(ev);
+        if (ev.type === 'done' || ev.type === 'error' || ev.type === 'aborted') {
+          // финальное событие — держим канал чуть открытым, потом закрываем
+          setTimeout(end, 250);
+        }
+      },
+    });
+    res.on('close', () => { unsub(); end(); });
   });
 
   // ----- Серверная автономная работа (живёт без клиента) -----

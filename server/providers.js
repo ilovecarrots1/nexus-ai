@@ -104,6 +104,7 @@ async function* streamOpenAI({ provider, model, system, messages, tools, options
   if (options?.temperature !== undefined && options.temperature !== null && !/^o\d/.test(model)) body.temperature = Number(options.temperature);
   if (options?.topP !== undefined && options.topP !== null) body.top_p = Number(options.topP);
   if (options?.maxTokens && !/^o\d/.test(model)) body.max_tokens = Number(options.maxTokens);
+  if (options?.reasoningEffort && ['low', 'medium', 'high'].includes(options.reasoningEffort)) body.reasoning_effort = options.reasoningEffort;
 
   let res;
   try {

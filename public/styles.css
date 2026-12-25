@@ -418,10 +418,28 @@ svg { display: block; }
 .attachment button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; border-radius: 50%; border: none; background: var(--bg-elev-2); color: var(--text-dim); display: inline-flex; align-items: center; justify-content: center; }
 .attachment button:hover { color: var(--red); }
 .attachment button svg { width: 11px; height: 11px; }
-.composer-meta { max-width: var(--chat-max); margin: 6px auto 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11.5px; color: var(--text-faint); padding: 0 6px; }
+.composer-meta { max-width: var(--chat-max); margin: 6px auto 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; font-size: 11.5px; color: var(--text-faint); padding: 0 6px; }
 .work-ind { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border-radius: 999px; background: var(--sheen), var(--accent-soft); border: 1px solid var(--accent-border); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
 .work-ind svg { width: 13px; height: 13px; }
 .work-ind:hover { background: var(--bg-hover); }
+/* Живой статус хода — одна строка вместо кучи сообщений (как в OpenCode) */
+.live-status { display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; height: 26px; padding: 0 11px; border-radius: 999px; background: var(--bg-elev-2); border: 1px solid var(--border-strong); font-size: 12px; font-weight: 600; color: var(--text); flex-shrink: 1; overflow: hidden; }
+.live-status.hidden { display: none; }
+.live-status .ls-ic { display: inline-flex; align-items: center; flex-shrink: 0; }
+.live-status .ls-ic svg { width: 13px; height: 13px; }
+.live-status .ls-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.live-status .ls-ic svg { animation: ls-spin 1.1s linear infinite; }
+.live-status.done .ls-ic svg, .live-status.error .ls-ic svg, .live-status.aborted .ls-ic svg, .live-status.awaiting .ls-ic svg { animation: none; }
+.live-status.awaiting { border-color: var(--accent-border); background: var(--sheen), var(--accent-soft); }
+.live-status.error { color: var(--danger, #e5484d); }
+.live-status.done { color: var(--text-dim); }
+@keyframes ls-spin { to { transform: rotate(360deg); } }
+/* Дополнение задания по ходу работы */
+.extra-msg { margin-top: 2px; }
+.extra-msg .bubble { background: var(--bg-elev-2); border: 1px dashed var(--border-strong); }
+.extra-bubble { display: flex; flex-direction: column; gap: 4px; }
+.extra-bubble svg { width: 12px; height: 12px; }
+.extra-label { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--text-faint); display: inline-flex; align-items: center; gap: 5px; }
 .work-actions { display: flex; align-items: flex-end; gap: 8px; padding-bottom: 4px; }
 #composer-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .switch-label { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; white-space: nowrap; flex-shrink: 0; }
@@ -1242,6 +1260,8 @@ body::after {
   .composer-meta #composer-hint { display: none; }
   .composer-meta { justify-content: flex-end; }
   .composer-meta .work-ind { flex-shrink: 0; }
+  /* Живой статус хода занимает всю строку на мобильном — всегда видно, что делает агент */
+  .composer-meta .live-status { order: -1; flex: 1 1 100%; max-width: 100%; }
 
   /* Удобные для касания элементы и поля без авто-зума */
   .btn { min-height: 40px; }

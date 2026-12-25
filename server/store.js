@@ -72,7 +72,7 @@ export function deleteConversation(id) {
 export function updateConversation(id, patch) {
   const conv = getConversation(id);
   if (!conv) return null;
-  const allowed = ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'agentId', 'messages', 'usage'];
+  const allowed = ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'agentId', 'messages', 'usage', 'reasoningEffort'];
   for (const k of allowed) if (patch[k] !== undefined) conv[k] = patch[k];
   return saveConversation(conv);
 }

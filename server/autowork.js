@@ -3,7 +3,7 @@
 // если рано — системное уведомление «продолжай» → снова генерация.
 import { getConfig, saveConfig, uid } from './config.js';
 import * as store from './store.js';
-import { handleChat, stopChat } from './chat.js';
+import { handleChat, stopChat, subscribeStream } from './chat.js';
 
 const MSK_OFFSET_MS = 3 * 3600e3;
 const PING_DELAY_MS = 12e3; // пауза между ответом модели и «продолжай»
@@ -53,7 +53,7 @@ function buildPing(until) {
 
 /** Псевдо-HTTP-ответ: ловит SSE-события чата, не имея реального клиента. */
 function makeHeadlessRes(onEvent) {
-  return {
+  const res = {
     writableEnded: false,
     destroyed: false,
     writeHead() { return this; },
@@ -73,24 +73,30 @@ function makeHeadlessRes(onEvent) {
     once() { return this; },
     emit() { return false; },
   };
+  res.onEvent = onEvent;
+  return res;
 }
 
 /** Один ход агента без клиента. Возвращает 'done' | 'error' | 'stopped'. */
 async function runTurn(deps, conversationId, content) {
   let result = 'error';
-  const body = { conversationId, content, autoApprove: true };
+  const body = { conversationId, content, autoApprove: true, kind: 'autowork' };
   const fakeReq = {};
+  // Ход живёт на сервере; события автономка получает через общую подписку (emit в chat.js).
+  // Фиктивный ответ нужен только для ошибок до старта хода (нет модели и т. п.).
   const fakeRes = makeHeadlessRes((ev) => {
     if (ev.type === 'done') result = 'done';
     else if (ev.type === 'error') { result = 'error'; active && (active.lastError = ev.message); }
     else if (ev.type === 'aborted') result = 'stopped';
   });
+  // Подписка на ход: события хода идут через общий буфер (emit в chat.js)
+  const unsub = subscribeStream(conversationId, { onEvent: fakeRes.onEvent });
   try {
     await handleChat(fakeReq, fakeRes, deps, body);
   } catch (e) {
     active && (active.lastError = String(e?.message || e));
     result = 'error';
-  }
+  } finally { unsub(); }
   return result;
 }
 

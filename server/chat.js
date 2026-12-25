@@ -6,7 +6,16 @@ import { buildRegistry, toolsForLLM } from './tools.js';
 
 const pendingApprovals = new Map(); // approvalId -> { resolve, conversationId }
 const approvedAlways = new Map(); // conversationId -> Set(toolName)
-const activeStreams = new Map(); // conversationId -> { controller, aborted }
+// Активный ход. КЛИЕНТ БОЛЬШЕ НЕ ВЛАДЕЕТ ХОДОМ: закрытие вкладки/приложения не отменяет
+// генерацию — она живёт на сервере до конца. Клиенты лишь подписываются на события.
+// conversationId -> { controller, aborted, startedAt, kind: 'ui' | 'autowork', extra: string[] }
+const activeStreams = new Map();
+// Живой статус каждого хода: conversationId -> { status, toolName, detail, since, step }
+export const streamState = { live: new Map() };
+// Буфер событий хода — клиент, переподключившийся после паузы, догоняет ход без потерь
+const eventBuffer = new Map(); // conversationId -> { events: [], seq: number }
+const EVENT_BUFFER_LIMIT = 600;
+const subscribers = new Map(); // conversationId -> Set<fn>
 const MAX_LLM_OUTPUT = 60000;
 const MAX_UI_OUTPUT = 8000;
 
@@ -16,6 +25,81 @@ export function resolveApproval(approvalId, decision) {
   const d = ['allow', 'always', 'deny'].includes(decision) ? decision : 'deny';
   pendingApprovals.delete(approvalId);
   p.resolve(d);
+  return true;
+}
+
+function setLive(conversationId, data) {
+  const cur = { ...(streamState.live.get(conversationId) || {}), ...data };
+  streamState.live.set(conversationId, cur);
+  emit(conversationId, { type: 'live', live: cur });
+}
+
+/** Событие хода: в буфер (для переподключения) и всем подписчикам (клиенты, автономка). */
+function emit(convId, obj) {
+  const buf = eventBuffer.get(convId);
+  if (buf) {
+    buf.seq += 1;
+    obj.seq = buf.seq;
+    buf.events.push(obj);
+    if (buf.events.length > EVENT_BUFFER_LIMIT) buf.events.shift();
+  }
+  for (const cb of subscribers.get(convId) || []) { try { cb(obj); } catch { /* ignore */ } }
+}
+
+export function getStreamInfo(conversationId) {
+  const a = activeStreams.get(conversationId);
+  if (!a) return null;
+  const buf = eventBuffer.get(conversationId);
+  return {
+    active: true,
+    startedAt: a.startedAt,
+    kind: a.kind === 'autowork' ? 'autowork' : 'ui',
+    live: streamState.live.get(conversationId) || null,
+    lastSeq: buf ? buf.seq : 0,
+  };
+}
+
+/**
+ * Подписка на ход: отдаёт пропущенные события (после afterSeq), текущий статус
+ * и всё дальнейшее. Возвращает функцию отписки.
+ */
+export function subscribeStream(conversationId, { afterSeq = 0, onEvent, onStatus } = {}) {
+  const buf = eventBuffer.get(conversationId);
+  if (buf) {
+    for (const ev of buf.events) {
+      if (ev.seq > afterSeq) { try { onEvent?.(ev); } catch { /* ignore */ } }
+    }
+  }
+  try { onStatus?.(getStreamInfo(conversationId)); } catch { /* ignore */ }
+  let set = subscribers.get(conversationId);
+  if (!set) { set = new Set(); subscribers.set(conversationId, set); }
+  set.add(onEvent);
+  return () => { set.delete(onEvent); if (!set.size) subscribers.delete(conversationId); };
+}
+
+
+/** Краткая строка о том, что делает инструмент — для живого статуса. */
+function prettyDetail(name, args) {
+  const a = args || {};
+  for (const k of ['command', 'path', 'file', 'file_path', 'fileName', 'filename', 'query', 'url']) {
+    const v = a[k];
+    if (typeof v === 'string' && v.trim()) {
+      let t = v.trim().replace(/\s+/g, ' ');
+      if (k === 'command' && t.length > 60) t = t.slice(0, 57) + '…';
+      if (k !== 'command' && t.length > 48) t = '…' + t.slice(-45);
+      return t;
+    }
+  }
+  return name || '';
+}
+
+/** Дополнение задачи во время работы: попадёт к модели на следующем шаге. */
+export function addStreamExtra(conversationId, text) {
+  const a = activeStreams.get(conversationId);
+  if (!a) return false;
+  const t = String(text || '').trim();
+  if (!t) return false;
+  a.extra.push(t);
   return true;
 }
 
@@ -174,9 +258,16 @@ export async function handleChat(req, res, deps, body) {
   res.flushHeaders?.();
 
   let closed = false;
-  const send = (obj) => {
+  // События хода идут в общий буфер хода (для переподключившихся клиентов и автономки)
+  // и напрямую в SSE-канал клиента, стартовавшего ход. Уход клиента ничего не теряет.
+  let conv = null;
+  const writeSse = (obj) => {
     if (closed || res.writableEnded || res.destroyed) return;
     try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { /* соединение закрыто */ }
+  };
+  const send = (obj) => {
+    if (conv) emit(conv.id, obj);
+    else writeSse(obj);
   };
   const finish = () => {
     if (closed) return;
@@ -184,7 +275,7 @@ export async function handleChat(req, res, deps, body) {
     try { res.end(); } catch { /* ignore */ }
   };
 
-  const conv = getConversation(body.conversationId);
+  conv = getConversation(body.conversationId);
   if (!conv) {
     send({ type: 'error', message: 'Диалог не найден' });
     return finish();
@@ -238,19 +329,17 @@ export async function handleChat(req, res, deps, body) {
   // Отменяем предыдущий активный поток для этого диалога
   if (activeStreams.has(conv.id)) stopChat(conv.id);
 
-  const stream = { controller: new AbortController(), aborted: false };
+  const stream = { controller: new AbortController(), aborted: false, startedAt: Date.now(), extra: [], kind: body.kind === 'autowork' ? 'autowork' : 'ui' };
   activeStreams.set(conv.id, stream);
   const signal = stream.controller.signal;
-  let clientGone = false;
+  // Буфер событий этого хода: переподключившийся клиент догоняет всё, что пропустил
+  eventBuffer.set(conv.id, { events: [], seq: 0 });
+  // Канал этого клиента — один из подписчиков хода
+  const unsubscribe = subscribeStream(conv.id, { onEvent: writeSse });
+  // Отключение клиента НЕ отменяет ход: генерация живёт на сервере. Отменить можно только /chat/stop.
   res.on('close', () => {
-    if (!closed) {
-      clientGone = true;
-      stream.aborted = true;
-      try { stream.controller.abort(); } catch { /* ignore */ }
-      for (const [id, p] of pendingApprovals) {
-        if (p.conversationId === conv.id) { pendingApprovals.delete(id); p.resolve('deny'); }
-      }
-    }
+    unsubscribe();
+    if (!closed) { closed = true; try { res.end(); } catch { /* ignore */ } }
   });
 
   send({ type: 'start', conversationId: conv.id, model: modelInfo, userMessage: conv.messages[conv.messages.length - 1] });
@@ -260,6 +349,7 @@ export async function handleChat(req, res, deps, body) {
     temperature: body.options?.temperature ?? conv.temperature ?? settings.temperature,
     topP: body.options?.topP,
     maxTokens: body.options?.maxTokens ?? conv.maxTokens ?? settings.maxTokens,
+    reasoningEffort: body.options?.reasoningEffort ?? conv.reasoningEffort ?? settings.reasoningEffort,
   };
 
   // Автосжатие контекста: если диалог занимает ~80% лимита модели,
@@ -274,8 +364,16 @@ export async function handleChat(req, res, deps, body) {
   try {
     for (let step = 1; step <= maxSteps; step++) {
       if (stream.aborted) break;
-
-      // Реестр инструментов пересобираем на каждом шаге (могли подключиться новые MCP-серверы и плагины)
+      // Пользователь дописал задачу прямо во время работы — модель увидит
+      // дополнение на этом шаге (как «steer» в OpenCode)
+      while (stream.extra.length) {
+        const extra = stream.extra.splice(0).join('\n\n');
+        if (!extra.trim()) continue;
+        const em = { id: uid(), role: 'user', kind: 'extra', content: extra, createdAt: new Date().toISOString() };
+        conv.messages.push(em);
+        saveConversation(conv);
+        send({ type: 'extra', message: em });
+      }
       const registry = buildRegistry({ cfg: { ...cfg, _workspaceDir: deps.workspaceDir, _save: saveConfig }, mcp, plugins });
       const llmTools = toolsForLLM(registry.tools);
       const system = buildSystemPrompt(conv, settings, llmTools.length > 0, cfg);
@@ -296,13 +394,17 @@ export async function handleChat(req, res, deps, body) {
       let finishReason = null;
 
       send({ type: 'step', step, hasTools: llmTools.length > 0 });
+      setLive(conv.id, { status: 'thinking', step, detail: `${convAgent ? convAgent.name + ' · ' : ''}шаг ${step}`, since: Date.now() });
+      let announcedWriting = false;
 
       try {
         for await (const ev of streamChat({
           provider, model: modelId, system, messages: llmMessages(), tools: llmTools, options, signal,
         })) {
           if (stream.aborted) break;
-          if (ev.type === 'text') {
+          if (ev.type === 'thinking') setLive(conv.id, { status: 'thinking', step, detail: 'размышляет', since: Date.now() });
+          else if (ev.type === 'text') {
+            if (!announcedWriting && ev.delta) { announcedWriting = true; setLive(conv.id, { status: 'writing', step, detail: 'пишет ответ', since: Date.now() }); }
             assistant.content += ev.delta;
             send({ type: 'delta', text: ev.delta });
           } else if (ev.type === 'reasoning') {
@@ -339,6 +441,7 @@ export async function handleChat(req, res, deps, body) {
           conv.messages.push(assistant);
           saveConversation(conv);
         }
+        setLive(conv.id, { status: 'aborted', detail: 'остановлено', since: Date.now() });
         send({ type: 'aborted' });
         return finish();
       }
@@ -348,6 +451,7 @@ export async function handleChat(req, res, deps, body) {
         assistant.error = message;
         conv.messages.push(assistant);
         saveConversation(conv);
+        setLive(conv.id, { status: 'error', detail: message.slice(0, 120), since: Date.now() });
         send({ type: 'error', message });
         return finish();
       }
@@ -362,6 +466,7 @@ export async function handleChat(req, res, deps, body) {
         conv.messages.push(assistant);
         conv.model = modelInfo;
         saveConversation(conv);
+        setLive(conv.id, { status: 'done', detail: 'готово', since: Date.now() });
         send({ type: 'done', message: assistant, usage: conv.usage, title: conv.title });
         return finish();
       }
@@ -394,6 +499,7 @@ export async function handleChat(req, res, deps, body) {
         let isError = false;
         let status = 'ok';
         let decision = 'allow';
+        setLive(conv.id, { status: 'tool', toolName: def?.title || tc.name, detail: prettyDetail(def?.name, parsedArgs), since: Date.now(), step });
         const needApproval = def && def.requiresApproval && !autoApproveBase && !approved.has(def.name);
 
         if (!def) {
@@ -401,6 +507,7 @@ export async function handleChat(req, res, deps, body) {
           isError = true;
           status = 'error';
         } else if (needApproval) {
+          setLive(conv.id, { status: 'awaiting', toolName: def?.title || tc.name, detail: 'ждёт подтверждения', since: Date.now(), step });
           const approvalId = uid();
           send({
             type: 'approval_request', approvalId, toolCallId: tc.id, name: def.name, title: def.title || def.name,
@@ -468,13 +575,28 @@ export async function handleChat(req, res, deps, body) {
       };
       conv.messages.push(msg);
       saveConversation(conv);
+      setLive(conv.id, { status: 'error', detail: msg.error.slice(0, 120), since: Date.now() });
       send({ type: 'error', message: msg.error });
     }
   } finally {
-    if (activeStreams.get(conv.id) === stream) activeStreams.delete(conv.id);
+    // Дополнения, не успевшие дойти до модели (ход закончился раньше), сохраняем в
+    // историю — их увидит следующий ход
+    while (stream.extra.length) {
+      const extra = stream.extra.splice(0).join('\n\n');
+      if (!extra.trim()) continue;
+      conv.messages.push({ id: uid(), role: 'user', kind: 'extra', content: extra, createdAt: new Date().toISOString() });
+    }
+    if (conv.messages.length) saveConversation(conv);
+    if (activeStreams.get(conv.id) === stream) {
+      activeStreams.delete(conv.id);
+      streamState.live.delete(conv.id);
+    }
+    // Буфер держим ещё немного, чтобы переподключившийся клиент успел догнать финал хода
+    const cid = conv.id;
+    setTimeout(() => { if (!activeStreams.has(cid)) eventBuffer.delete(cid); }, 120e3).unref?.();
     for (const [id, p] of pendingApprovals) {
       if (p.conversationId === conv.id) { pendingApprovals.delete(id); p.resolve('deny'); }
     }
-    if (!clientGone) finish(); else closed = true;
+    finish();
   }
 }
