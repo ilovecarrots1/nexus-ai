@@ -9,6 +9,7 @@ import * as store from './store.js';
 import * as providers from './providers.js';
 import * as ssh from './ssh.js';
 import { handleChat, resolveApproval, stopChat } from './chat.js';
+import { startAutowork, stopAutowork, getAutoworkStatus } from './autowork.js';
 import { buildRegistry } from './tools.js';
 import { listOpenCodeSessions, readOpenCodeSession } from './opencode.js';
 import { unzipTo } from './unzip.js';
@@ -58,10 +59,22 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     const cfg = getConfig();
     const b = req.body || {};
     const s = cfg.settings;
-    const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration'];
-    const numKeys = ['maxToolSteps', 'temperature', 'maxTokens'];
+    const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration', 'autoCompact'];
+    const numKeys = ['maxToolSteps', 'temperature', 'maxTokens', 'contextWindow'];
     for (const k of boolKeys) if (b[k] !== undefined) s[k] = Boolean(b[k]);
     for (const k of numKeys) if (b[k] !== undefined && !Number.isNaN(Number(b[k]))) s[k] = Number(b[k]);
+    if (b.webSearch && typeof b.webSearch === 'object') {
+      const w = b.webSearch;
+      const cur = s.webSearch || {};
+      s.webSearch = { ...cur };
+      if (['auto', 'duckduckgo', 'searxng', 'brave'].includes(w.provider)) s.webSearch.provider = w.provider;
+      if (w.searxngUrl !== undefined) s.webSearch.searxngUrl = String(w.searxngUrl).trim().slice(0, 300);
+      if (w.braveApiKey !== undefined) {
+        if (w.braveApiKey === CLEAR) s.webSearch.braveApiKey = '';
+        else if (w.braveApiKey === SECRET_MASK || w.braveApiKey === '') { /* не менять */ }
+        else s.webSearch.braveApiKey = String(w.braveApiKey).trim().slice(0, 200);
+      }
+    }
     if (b.theme === 'dark' || b.theme === 'light') s.theme = b.theme;
     if (b.defaultSystemPrompt !== undefined) s.defaultSystemPrompt = String(b.defaultSystemPrompt ?? '');
     if (b.accessToken !== undefined) {
@@ -484,6 +497,20 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
 
   r.post('/chat/stop', (req, res) => {
     res.json({ ok: stopChat(req.body?.conversationId) });
+  });
+
+  // ----- Серверная автономная работа (живёт без клиента) -----
+  r.post('/autowork', wrap(async (req, res) => {
+    const b = req.body || {};
+    const out = startAutowork(deps, b);
+    if (out.error) res.status(400).json(out);
+    else res.json(out);
+  }));
+  r.get('/autowork', (req, res) => {
+    res.json(getAutoworkStatus());
+  });
+  r.post('/autowork/stop', (req, res) => {
+    res.json({ ok: stopAutowork() });
   });
 
   return r;

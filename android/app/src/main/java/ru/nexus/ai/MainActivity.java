@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SshTunnelPlugin.class);
+        registerPlugin(SafeAreaPlugin.class);
         super.onCreate(savedInstanceState);
         // Edge-to-edge: контент рисуется под статус-баром и навбаром,
         // вместо чёрной полосы сверху — прозрачные системные панели.

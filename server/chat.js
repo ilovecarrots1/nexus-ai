@@ -75,9 +75,89 @@ function buildSystemPrompt(conv, settings, hasTools, cfg) {
   if (agent && (conv.systemPrompt || '').trim()) parts.push(`Дополнительно от пользователя: ${conv.systemPrompt.trim()}`);
   parts.push(`Текущая дата и время: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}.`);
   if (hasTools) {
-    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты. Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
+    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты, веб-поиск (web_search) и чтение веб-страниц (web_fetch). Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
   }
+  parts.push('Ты можешь оформлять схемы, диаграммы и цепочки мыслей кодовыми блоками ```mermaid (flowchart, sequenceDiagram, mindmap, gantt, timeline, classDiagram, stateDiagram) — они отобразятся пользователю как графика. Используй их для планов, структуры, цепочек «мысль → нить → мысль» и итогов работы.');
   return parts.join('\n\n');
+}
+
+/* ============================================================
+ *  Автосжатие контекста: когда диалог занимает ~80% лимита модели,
+ *  старые сообщения заменяются резюме (история в хранилище не трогается)
+ * ============================================================ */
+const CHARS_PER_TOKEN = 3.2; // эвристика для смешанного рус/англ текста
+
+function estimateTokens(messages) {
+  let t = 0;
+  for (const m of messages || []) {
+    t += 4;
+    t += String(m.content || '').length / CHARS_PER_TOKEN;
+    if (m.reasoning) t += String(m.reasoning).length / (CHARS_PER_TOKEN * 2);
+    if (m.toolCalls?.length) t += JSON.stringify(m.toolCalls).length / CHARS_PER_TOKEN;
+  }
+  return Math.round(t);
+}
+
+/**
+ * Если контекст близок к лимиту — возвращает план сжатия:
+ * { summaryMsg, keepFrom, removedCount }. Хранимая история не меняется,
+ * сжимается только то, что уходит модели. Резюме кешируется в conv.compactCache
+ * и при следующем сжатии дополняется новыми сообщениями.
+ */
+async function maybeCompactContext({ conv, settings, provider, modelId, options, signal }) {
+  if (settings.autoCompact === false) return null;
+  const limit = Math.max(2000, Number(settings.contextWindow) || 32000);
+  const msgs = conv.messages || [];
+  if (msgs.length < 8 || estimateTokens(msgs) <= limit * 0.8) return null;
+
+  // Хвост (последние сообщения) оставляем дословно — примерно 40% лимита
+  let cut = msgs.length - 1;
+  let keptTokens = 0;
+  while (cut > 1 && keptTokens < limit * 0.4) {
+    keptTokens += estimateTokens([msgs[cut - 1]]);
+    cut--;
+  }
+  // Хвост не должен начинаться с осиротевшего tool-результата
+  while (cut < msgs.length && msgs[cut].role === 'tool') cut++;
+  if (cut <= 0 || cut >= msgs.length) return null;
+
+  const cache = (Number.isInteger(conv.compactCache?.upTo) && conv.compactCache.upTo > 0 && conv.compactCache.upTo <= cut)
+    ? conv.compactCache : null;
+
+  // Материал для резюме: старый кеш + сообщения, которых кеш ещё не покрывает
+  const forSummary = [];
+  if (cache) {
+    forSummary.push({ role: 'user', content: `[Резюме предыдущей части диалога]\n${cache.summary}` });
+    forSummary.push(...msgs.slice(cache.upTo, cut).filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role, content: truncate(String(m.content || ''), 4000) })));
+  } else {
+    forSummary.push(...msgs.slice(0, cut).filter((m) => m.role === 'user' || m.role === 'assistant')
+      .map((m) => ({ role: m.role, content: truncate(String(m.content || ''), 4000) })));
+  }
+  if (!forSummary.length) return null;
+
+  let summary = '';
+  try {
+    const sys = 'Ты — компрессор контекста. Сожми историю диалога в компактное резюме для передачи другой языковой модели: сохрани задачи, факты, принятые решения, имена файлов и команд, незавершённые дела. Пиши по-русски, только суть, без вступлений. Максимум ~600 слов.';
+    for await (const ev of streamChat({ provider, model: modelId, system: sys, messages: forSummary, options: { ...options, maxTokens: 1000 }, signal })) {
+      if (ev.type === 'text') summary += ev.delta;
+    }
+  } catch { /* сжатие не удалось — работаем без него */ }
+  if (!summary.trim()) return null;
+
+  conv.compactCache = { summary: summary.trim(), upTo: cut };
+  try { saveConversation(conv); } catch { /* ignore */ }
+
+  return {
+    summaryMsg: {
+      id: 'compact-' + uid(),
+      role: 'user',
+      content: `[Автосжатие контекста · ${cache ? 'резюме обновлено, ' : ''}старые сообщения (${cache ? cut - cache.upTo : cut} шт.) сжаты]\n\n${summary.trim()}`,
+      createdAt: new Date().toISOString(),
+    },
+    keepFrom: cut,
+    removedCount: cache ? cut - cache.upTo : cut,
+  };
 }
 
 export async function handleChat(req, res, deps, body) {
@@ -182,6 +262,15 @@ export async function handleChat(req, res, deps, body) {
     maxTokens: body.options?.maxTokens ?? conv.maxTokens ?? settings.maxTokens,
   };
 
+  // Автосжатие контекста: если диалог занимает ~80% лимита модели,
+  // старые сообщения заменяются резюме (только для отправки модели, история не трогается)
+  let compact = null;
+  try {
+    compact = await maybeCompactContext({ conv, settings, provider, modelId, options, signal });
+    if (compact) send({ type: 'notice', text: `Контекст сжат: ${compact.removedCount} старых сообщений заменены резюме — история в чате сохранена полностью` });
+  } catch { /* ignore */ }
+  const llmMessages = () => (compact ? [compact.summaryMsg, ...conv.messages.slice(compact.keepFrom)] : conv.messages);
+
   try {
     for (let step = 1; step <= maxSteps; step++) {
       if (stream.aborted) break;
@@ -210,7 +299,7 @@ export async function handleChat(req, res, deps, body) {
 
       try {
         for await (const ev of streamChat({
-          provider, model: modelId, system, messages: conv.messages, tools: llmTools, options, signal,
+          provider, model: modelId, system, messages: llmMessages(), tools: llmTools, options, signal,
         })) {
           if (stream.aborted) break;
           if (ev.type === 'text') {
@@ -293,7 +382,7 @@ export async function handleChat(req, res, deps, body) {
       saveConversation(conv);
 
       const approved = approvedAlways.get(conv.id) || new Set();
-      const autoApproveBase = settings.autoApproveTools === true || conv.autoApprove === true;
+      const autoApproveBase = settings.autoApproveTools === true || conv.autoApprove === true || body.autoApprove === true;
 
       for (const tc of toolCalls) {
         if (stream.aborted) break;

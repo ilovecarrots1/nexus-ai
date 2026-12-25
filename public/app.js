@@ -399,6 +399,7 @@ function setTheme(theme, { silent = false } = {}) {
   const next = theme === 'light' ? 'light' : 'dark';
   if (document.documentElement.dataset.theme === next) return;
   applyTheme(next);
+  rethemeMermaid().catch(() => {});
   const s = state.data?.settings;
   if (s) { s.theme = next; api('/api/settings', { method: 'PATCH', body: JSON.stringify({ theme: next }) }).catch(() => {}); }
   if (!silent) toast(next === 'light' ? 'Светлая тема' : 'Тёмная тема', 'ok', 1500);
@@ -417,6 +418,52 @@ function renderMarkdown(text) {
   } catch {
     return `<p>${esc(text)}</p>`;
   }
+}
+
+/* ============================================================
+ *  Mermaid-диаграммы: блоки ```mermaid рендерятся в схемы
+ *  (flowchart, mindmap, sequence, gantt, timeline и т.д.)
+ * ============================================================ */
+let mermaidSeq = 0;
+function mermaidTheme() {
+  return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
+}
+async function renderMermaidBlocks(scope = document) {
+  const mm = window.mermaid;
+  if (!mm || state.streaming) return;
+  try { mm.initialize({ startOnLoad: false, theme: mermaidTheme(), securityLevel: 'strict', fontFamily: 'inherit' }); } catch { /* ignore */ }
+  const blocks = [...scope.querySelectorAll('.md pre > code.language-mermaid')];
+  for (const code of blocks) {
+    const pre = code.closest('pre');
+    const src = code.textContent || '';
+    if (!pre || !src.trim()) continue;
+    const id = 'mm-' + (++mermaidSeq);
+    try {
+      const { svg } = await mm.render(id, src);
+      const wrap = document.createElement('div');
+      wrap.className = 'mermaid-diagram';
+      wrap.dataset.mmd = encodeURIComponent(src);
+      wrap.innerHTML = svg;
+      pre.replaceWith(wrap);
+    } catch { pre.classList.add('mermaid-error'); }
+  }
+}
+async function rethemeMermaid() {
+  const mm = window.mermaid;
+  if (!mm || state.streaming) return;
+  const wraps = [...document.querySelectorAll('.mermaid-diagram')];
+  if (!wraps.length) return;
+  for (const w of wraps) {
+    const src = decodeURIComponent(w.dataset.mmd || '');
+    if (!src) continue;
+    const pre = document.createElement('pre');
+    const code = document.createElement('code');
+    code.className = 'language-mermaid';
+    code.textContent = src;
+    pre.appendChild(code);
+    w.replaceWith(pre);
+  }
+  await renderMermaidBlocks();
 }
 
 let codeSeq = 0;
@@ -767,6 +814,12 @@ function renderMessages(opts = {}) {
       liveVisible = true;
       html += assistantMsgHtml({ msg: d, tools: d.toolCalls || [], streaming: true, draft: true, live: true });
     }
+  }
+  // Прерванный ответ: последнее сообщение — от пользователя и ничего не генерируется.
+  // Так бывает, когда приложение закрыли во время генерации — предлагаем продолжить.
+  const lastMsg = msgs[msgs.length - 1];
+  if (!state.streaming && !state.live && lastMsg && lastMsg.role === 'user') {
+    html += `<div class="msg-error resume-note">${icon('alert')}<div><strong>Ответ не был получен</strong><br>Генерация прервалась (приложение закрыли или связь оборвалась).<div class="resume-actions"><button class="btn sm primary" data-action="regenerate">${icon('refresh')}Сгенерировать ответ</button></div></div></div>`;
   }
   box.innerHTML = html;
   enhanceRich(box);
@@ -1119,6 +1172,7 @@ function renderAll() {
   renderMessages();
   updateConvAutoApprove();
   updateStreamingUI();
+  renderMermaidBlocks().catch(() => {});
 }
 
 async function openConversation(id) {
@@ -1523,6 +1577,9 @@ function handleChatEvent(ev) {
     case 'usage':
       if (state.current && ev.total) state.current.usage = ev.total;
       break;
+    case 'notice':
+      toast(ev.text || '', 'info', 4000);
+      break;
     case 'error':
       toast('Ошибка: ' + (ev.message || 'неизвестная'), 'err', 7000);
       break;
@@ -1572,17 +1629,35 @@ function nextMskDeadline(hhmm) {
 function startWorkMode(hhmm) {
   const deadline = nextMskDeadline(hhmm);
   if (!deadline) { toast('Укажите время до которого работать, например 09:00', 'warn', 4000); return; }
+  const convId = state.current?.id;
+  if (!convId) { toast('Сначала откройте чат, в котором агент будет работать', 'warn', 4000); return; }
   stopWorkMode(true);
-  state.workUntil = deadline;
   const mins = Math.max(1, Math.round((deadline - Date.now()) / 60e3));
-  toast(`Автономная работа до ${String(hhmm).trim()} МСК (~${mins} мин)`, 'ok', 3500);
-  updateWorkIndicator();
+  api('/api/autowork', { method: 'POST', body: JSON.stringify({ conversationId: convId, until: deadline }) })
+    .then(() => {
+      state.workUntil = deadline;
+      toast(`Автономная работа до ${String(hhmm).trim()} МСК (~${mins} мин) — работает даже если закрыть приложение`, 'ok', 4500);
+      updateWorkIndicator();
+    })
+    .catch((e) => toast('Не удалось включить автономную работу: ' + (e?.message || e), 'err', 5000));
 }
 function stopWorkMode(silent = false) {
   state.workUntil = null;
-  if (state.workTimer) { clearTimeout(state.workTimer); state.workTimer = null; }
+  api('/api/autowork/stop', { method: 'POST' }).catch(() => {});
   updateWorkIndicator();
   if (!silent) toast('Автономная работа остановлена', 'ok', 2200);
+}
+async function syncWorkStatus() {
+  try {
+    const st = await api('/api/autowork');
+    if (st?.active && st.until > Date.now()) {
+      state.workUntil = st.until; // сервер работает даже без открытого клиента
+      updateWorkIndicator();
+    } else if (state.workUntil && !st?.active) {
+      state.workUntil = null;
+      updateWorkIndicator();
+    }
+  } catch { /* ignore */ }
 }
 function updateWorkIndicator() {
   const el = $('#work-ind');
@@ -1599,24 +1674,7 @@ function updateWorkIndicator() {
   if (t) t.textContent = `до ${hhmm} МСК · ${leftStr}`;
   el.classList.remove('hidden');
 }
-function buildWorkPing() {
-  const untilH = mskTimeString(state.workUntil);
-  const left = Math.max(1, Math.round((state.workUntil - Date.now()) / 60e3));
-  return `[СИСТЕМНОЕ УВЕДОМЛЕНИЕ · режим автономной работы]\nСейчас ${mskTimeString()} МСК. Ты обязан продолжать работу до ${untilH} МСК (осталось ~${left} мин).\nЕсли текущая задача завершена — не останавливайся: проанализируй проект, найди, что ещё можно улучшить, добавить или доработать, и продолжай работу. Каждый этап доводи до конца (код, тесты, проверка результата).\nЗавершить работу можно только когда наступит ${untilH} МСК.`;
-}
-function maybeScheduleWorkPing(convId, delayMs = 2500) {
-  if (!state.workUntil) return;
-  if (Date.now() >= state.workUntil) { stopWorkMode(true); toast('Автономная работа завершена: время истекло', 'ok', 3500); return; }
-  if (state.workTimer) clearTimeout(state.workTimer);
-  state.workTimer = setTimeout(async () => {
-    state.workTimer = null;
-    if (!state.workUntil) return;
-    if (state.current?.id !== convId) return; // пользователь перешёл в другой чат
-    if (state.streaming) { maybeScheduleWorkPing(convId); return; }
-    if (Date.now() >= state.workUntil) { stopWorkMode(true); toast('Автономная работа завершена: время истекло', 'ok', 3500); return; }
-    await sendMessage(buildWorkPing());
-  }, delayMs);
-}
+function buildWorkPing() { /* пинг делает сервер (автономка серверная) */ }
 
 async function sendMessage(textOverride, { regenerate = false, cont = false } = {}) {
   if (state.streaming) return;
@@ -1717,10 +1775,9 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
       }
       loadConversations().catch(() => {});
     }
-    // Режим автономной работы: если время не вышло — пинаем агента дальше
+    // Режим автономной работы — сервер пингует агента сам; клиент только показывает индикатор
     if (state.workUntil) {
       if (wasAborted) { stopWorkMode(true); toast('Автономная работа остановлена (Стоп)', 'warn', 3000); }
-      else maybeScheduleWorkPing(convId);
       updateWorkIndicator();
     }
   }
@@ -1971,7 +2028,7 @@ function toggleConvPopover() {
         ${state.workUntil ? `<button class="btn sm danger" data-action="stop-work">${icon('x')}Стоп</button>` : ''}
       </div>
     </div>
-    <p class="field-hint">Агент будет работать до указанного времени по МСК без остановки: когда он решит, что закончил, ему придёт системное уведомление «продолжай работать до ЧЧ:ММ МСК — улучшай и добавляй», и он продолжит. Кнопка «Стоп» и остановка генерации отключают режим.</p>
+    <p class="field-hint">Агент будет работать до указанного времени по МСК без остановки — <strong>сервер продолжит работу, даже если закрыть приложение</strong>: когда он решит, что закончил, ему придёт системное уведомление «продолжай работать до ЧЧ:ММ МСК — улучшай и добавляй», и он продолжит. Инструменты подтверждаются автоматически. Кнопка «Стоп» отключает режим.</p>
     <div class="form-actions">
       <button class="btn primary sm" data-action="save-conv-settings">${icon('check')}Сохранить</button>
       <button class="btn sm ghost" data-action="export-chat">${icon('download')}Экспорт .md</button>
@@ -3283,6 +3340,21 @@ function generalHtml() {
       <label class="field" style="flex:0 0 200px"><span>Максимум шагов агента</span><input id="gf-maxToolSteps" type="number" min="1" max="30" value="${esc(s.maxToolSteps ?? 12)}"><span class="field-hint">Сколько раз модель может вызвать инструменты за один ответ (1–30).</span></label>
       <label class="field"><span>Системный промпт по умолчанию</span><textarea id="gf-defaultSystemPrompt" rows="3" placeholder="Например: Ты — полезный ассистент. Отвечай кратко и по делу.">${esc(s.defaultSystemPrompt || '')}</textarea></label>
     </div>
+    <div class="form-section-title">Контекст и память</div>
+    <label class="checkbox-row"><input type="checkbox" id="gf-autoCompact" ${s.autoCompact !== false ? 'checked' : ''}> Автосжатие контекста <span class="muted">(при ~80% лимита модели старые сообщения заменяются резюме; история в чате сохраняется полностью)</span></label>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 220px"><span>Лимит контекста модели (токены)</span><input id="gf-contextWindow" type="number" min="2000" step="1000" value="${esc(s.contextWindow ?? 32000)}"><span class="field-hint">Примерное окно контекста модели: 8 000–32 000 для малых, 128 000+ для больших. Сжатие срабатывает на 80% от этого значения.</span></label>
+    </div>
+    <div class="form-section-title">Веб-поиск для ИИ</div>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 260px"><span>Поисковый движок</span><select id="gf-ws-provider">
+        <option value="auto" ${['auto', 'duckduckgo'].includes(s.webSearch?.provider || 'auto') ? 'selected' : ''}>Авто — Google News + Википедия + StackOverflow (без ключа)</option>
+        <option value="searxng" ${s.webSearch?.provider === 'searxng' ? 'selected' : ''}>SearXNG — свой инстанс</option>
+        <option value="brave" ${s.webSearch?.provider === 'brave' ? 'selected' : ''}>Brave Search API — по ключу</option>
+      </select><span class="field-hint">Даёт агенту инструменты web_search и web_fetch.</span></label>
+      <label class="field" style="flex:0 0 260px"><span>Адрес SearXNG</span><input id="gf-ws-searxng" class="mono" value="${esc(s.webSearch?.searxngUrl || '')}" placeholder="http://searxng.example.ru"><span class="field-hint">Только для SearXNG: адрес вашего инстанса с включённым JSON-форматом.</span></label>
+      <label class="field" style="flex:0 0 260px"><span>Ключ Brave API ${s.webSearch?.hasBraveApiKey ? '(задан)' : ''}</span><input id="gf-ws-brave" type="password" placeholder="${s.webSearch?.hasBraveApiKey ? 'Ключ задан — оставьте пустым, чтобы не менять' : 'Только для Brave Search API'}" autocomplete="new-password"><span class="field-hint">Ключ хранится только на сервере.</span></label>
+    </div>
     <div class="form-section-title">Параметры генерации по умолчанию</div>
     <div class="field-row">
       <label class="field" style="flex:0 0 180px"><span>Температура</span><input id="gf-temperature" type="number" min="0" max="2" step="0.1" value="${esc(s.temperature ?? 0.7)}"></label>
@@ -3318,6 +3390,13 @@ async function saveGeneral() {
     autoApproveTools: Boolean(g('gf-autoApprove')?.checked),
     showReasoning: Boolean(g('gf-showReasoning')?.checked),
     maxToolSteps: Math.min(30, Math.max(1, Number(g('gf-maxToolSteps')?.value) || 12)),
+    autoCompact: g('gf-autoCompact')?.checked !== false,
+    contextWindow: Math.max(2000, Math.round(Number(g('gf-contextWindow')?.value) || 32000)),
+    webSearch: {
+      provider: g('gf-ws-provider')?.value || 'duckduckgo',
+      searxngUrl: g('gf-ws-searxng')?.value || '',
+      braveApiKey: g('gf-ws-brave')?.value || '',
+    },
     defaultSystemPrompt: g('gf-defaultSystemPrompt')?.value || '',
     temperature: Math.min(2, Math.max(0, Number(g('gf-temperature')?.value) || 0)),
     maxTokens: Math.max(256, Math.round(Number(g('gf-maxTokens')?.value) || 4096)),
@@ -3684,7 +3763,21 @@ function bindEvents() {
   $('#btn-theme-toggle')?.addEventListener('click', toggleTheme);
   $('#work-ind')?.addEventListener('click', () => stopWorkMode());
   initSidebarTabs();
-  setInterval(() => { if (state.workUntil) updateWorkIndicator(); }, 30e3);
+  setInterval(() => { if (state.workUntil) updateWorkIndicator(); syncWorkStatus(); }, 30e3);
+  syncWorkStatus();
+  // Нативные системные отступы (Android): env() в WebView отдаёт 0, поэтому
+  // спрашиваем реальный insets у нативного плагина уже после загрузки страницы
+  try {
+    const SA = window.Capacitor?.Plugins?.SafeArea;
+    if (SA?.get) {
+      SA.get().then((v) => {
+        const map = { top: '--sat', bottom: '--sab', left: '--sal', right: '--sar' };
+        for (const [k, cssVar] of Object.entries(map)) {
+          if (Number(v?.[k]) > 0) document.documentElement.style.setProperty(cssVar, v[k] + 'px');
+        }
+      }).catch(() => {});
+    }
+  } catch { /* браузер — env()-фолбэк из CSS */ }
   $('#btn-sidebar')?.addEventListener('click', openSidebar);
   $('#btn-sidebar-close')?.addEventListener('click', closeSidebar);
   $('#sidebar-backdrop')?.addEventListener('click', closeSidebar);

@@ -8,6 +8,7 @@ import { loadConfig, getConfig, saveConfig, PUBLIC_DIR, PLUGINS_DIR, WORKSPACE_D
 import { PluginManager } from './plugins.js';
 import { McpManager } from './mcp.js';
 import { createRoutes } from './routes.js';
+import { resumeAutowork } from './autowork.js';
 import { openShell } from './ssh.js';
 
 const PORT = Number(process.env.NEXUS_PORT || process.env.PORT || 8787);
@@ -59,6 +60,9 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use('/api', createRoutes({ mcp, plugins, workspaceDir: WORKSPACE_DIR }));
+
+// Возобновляем серверную автономную работу после рестарта, если дедлайн ещё не прошёл
+resumeAutowork({ getConfig, mcp, plugins, workspaceDir: WORKSPACE_DIR });
 
 app.use(express.static(PUBLIC_DIR, { etag: true, maxAge: 0, index: 'index.html' }));
 app.get('*', (req, res, next) => {

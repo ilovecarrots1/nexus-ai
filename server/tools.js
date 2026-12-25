@@ -207,6 +207,171 @@ export function buildRegistry({ cfg, mcp, plugins }) {
     },
   });
 
+  // ----- Веб-поиск и чтение страниц (для всех агентов) -----
+  const ws = cfg.settings?.webSearch || {};
+  add({
+    name: 'web_search',
+    title: 'Поиск в интернете',
+    description: 'Ищет в интернете по запросу и возвращает результаты (заголовок, ссылка, сниппет): свежие статьи из Google News, факты из Википедии, решения со StackOverflow. Можно подключить Brave API или SearXNG в настройках. Для чтения найденной страницы используй web_fetch.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Поисковый запрос' },
+        count: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 6, максимум 10)' },
+      },
+      required: ['query'],
+    },
+    requiresApproval: false,
+    source: 'tool',
+    execute: async (args) => {
+      const query = String(args.query || '').trim().slice(0, 400);
+      if (!query) return 'Укажите query.';
+      const count = Math.max(1, Math.min(10, Number(args.count) || 6));
+      const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+      let items = [];
+      try {
+        if (ws.provider === 'brave' && ws.braveApiKey) {
+          const r = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${count}`, {
+            headers: { 'Accept': 'application/json', 'X-Subscription-Token': String(ws.braveApiKey) }, signal: AbortSignal.timeout(15000),
+          });
+          if (!r.ok) throw new Error(`Brave API ${r.status}`);
+          const j = await r.json();
+          items = (j.web?.results || []).slice(0, count).map((x) => ({ title: x.title, url: x.url, snippet: x.description || '' }));
+        } else if (ws.provider === 'searxng' && ws.searxngUrl) {
+          const base = String(ws.searxngUrl).replace(/\/+$/, '');
+          const r = await fetch(`${base}/search?q=${encodeURIComponent(query)}&format=json`, { headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(15000) });
+          if (!r.ok) throw new Error(`SearXNG ${r.status}`);
+          const j = await r.json();
+          items = (j.results || []).slice(0, count).map((x) => ({ title: x.title, url: x.url, snippet: x.content || '' }));
+        } else {
+          // Авто-режим без ключа: Google News RSS + Википедия + StackOverflow.
+          // Датацентровые IP блочат обычные поисковики (DDG/Bing/Google HTML отдают
+          // анти-бот страницы), поэтому используем открытые API с реальными данными.
+          const dec = (s) => String(s || '')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'")
+            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+            .replace(/\s+/g, ' ').trim();
+          const jobs = [];
+          // 1) Google News RSS — свежие статьи по теме
+          jobs.push((async () => {
+            try {
+              const r = await fetch(`https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=ru&gl=RU&ceid=RU:ru`, { headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(12000) });
+              const xml = await r.text();
+              const out = [];
+              let m; const re = /<item>([\s\S]*?)<\/item>/g;
+              while ((m = re.exec(xml)) && out.length < count) {
+                const t = /<title>([\s\S]*?)<\/title>/.exec(m[1]);
+                const l = /<link>([\s\S]*?)<\/link>/.exec(m[1]);
+                const src = /<source[^>]+url="([^"]+)"/.exec(m[1]); // прямой адрес статьи
+                const d = /<pubDate>([\s\S]*?)<\/pubDate>/.exec(m[1]);
+                if (l?.[1]) out.push({
+                  title: dec(t?.[1] || ''),
+                  url: (src?.[1] || l[1]).trim(),
+                  snippet: `Свежая публикация${d?.[1] ? ` (${d[1].trim().slice(5, 16)})` : ''}`,
+                });
+              }
+              return out;
+            } catch { return []; }
+          })());
+          // 2) Википедия (ru + en) — энциклопедические факты.
+          // Wikimedia блочит браузерные UA с датацентров по рейту — шлём описательный
+          const uaWiki = 'AstralAI/1.1 (+https://github.com/ilovecarrots1/nexus-ai; web_search tool)';
+          for (const lang of ['ru', 'en']) {
+            jobs.push((async () => {
+              try {
+                const r = await fetch(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=3&utf8=1`, {
+                  headers: { 'User-Agent': uaWiki }, signal: AbortSignal.timeout(10000),
+                });
+                const j = await r.json();
+                return (j.query?.search || []).map((x) => ({
+                  title: `${x.title} — Википедия (${lang})`,
+                  url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(String(x.title).replace(/ /g, '_'))}`,
+                  snippet: dec(x.snippet || ''),
+                }));
+              } catch { return []; }
+            })());
+          }
+          // 3) StackOverflow — технические вопросы и решения
+          jobs.push((async () => {
+            try {
+              const r = await fetch(`https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q=${encodeURIComponent(query)}&site=stackoverflow&pagesize=${Math.min(count, 5)}`, {
+                headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(10000),
+              });
+              const j = await r.json();
+              return (j.items || []).map((x) => ({
+                title: x.title,
+                url: x.link,
+                snippet: `StackOverflow · теги: ${(x.tags || []).join(', ')}`.replace(/, $/, ''),
+              }));
+            } catch { return []; }
+          })());
+          const settled = await Promise.allSettled(jobs);
+          // по группе на источник — round-robin перемешивание для разнообразия
+          const bySource = settled
+            .filter((s) => s.status === 'fulfilled' && Array.isArray(s.value) && s.value.length)
+            .map((s) => s.value);
+          while (items.length < count && bySource.some((a) => a.length)) {
+            for (const src of bySource) {
+              const next = src.shift();
+              if (next && items.length < count) items.push(next);
+            }
+          }
+        }
+      } catch (e) {
+        return `Поиск не удался: ${String(e.message || e)}. Проверьте сеть/настройки веб-поиска.`;
+      }
+      if (!items.length) return `По запросу «${query}» ничего не найдено.`;
+      return items.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`).join('\n');
+    },
+  });
+  add({
+    name: 'web_fetch',
+    title: 'Открыть веб-страницу',
+    description: 'Загружает веб-страницу по URL и возвращает её текст (без HTML-разметки). Используй после web_search, чтобы прочитать найденную статью или документацию.',
+    parameters: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'Адрес страницы, http:// или https://' } },
+      required: ['url'],
+    },
+    requiresApproval: false,
+    source: 'tool',
+    execute: async (args) => {
+      const raw = String(args.url || '').trim();
+      let u;
+      try { u = new URL(raw); } catch { return 'Укажите корректный URL (http:// или https://).'; }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'Поддерживаются только http и https.';
+      try {
+        const r = await fetch(u, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36', 'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5' },
+          redirect: 'follow', signal: AbortSignal.timeout(20000),
+        });
+        if (!r.ok) return `Сервер ответил ${r.status}.`;
+        const type = r.headers.get('content-type') || '';
+        if (!/text\/|json|xml/.test(type)) return `Не текстовый контент (${type || 'неизвестный тип'}).`;
+        const buf = await r.arrayBuffer();
+        const text = new TextDecoder('utf-8').decode(buf.slice(0, 2 * 1024 * 1024));
+        const plain = String(text)
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+          .replace(/<!--[\s\S]*?-->/g, ' ')
+          .replace(/<\/(p|div|li|h[1-6]|tr|br)>/gi, '\n')
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'")
+          .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+          .replace(/[ \t]+/g, ' ')
+          .replace(/\n\s*\n\s*\n+/g, '\n\n')
+          .trim();
+        if (!plain) return 'Страница пуста или не содержит читаемого текста.';
+        return plain.length > 9000 ? plain.slice(0, 9000) + '\n…[текст обрезан]' : plain;
+      } catch (e) {
+        return `Не удалось загрузить страницу: ${String(e.message || e)}`;
+      }
+    },
+  });
+
   // ----- MCP -----
   let hasMcpResources = false;
   for (const server of cfg.mcpServers || []) {

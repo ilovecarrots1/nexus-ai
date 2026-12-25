@@ -27,6 +27,9 @@ function defaultConfig() {
       language: 'ru',
       autoApproveTools: false,
       maxToolSteps: 12,
+      autoCompact: true,
+      contextWindow: 32000,
+      webSearch: { provider: 'auto', searxngUrl: '', braveApiKey: '' },
       showReasoning: true,
       sendOnEnter: true,
       defaultSystemPrompt: '',
@@ -159,8 +162,13 @@ export function applySecrets(existing, incoming, fields) {
 export function publicState() {
   const c = getConfig();
   const token = process.env.NEXUS_ACCESS_TOKEN || c.settings.accessToken || '';
+  const ws = c.settings.webSearch || {};
   return {
-    settings: { ...c.settings, accessToken: '', hasAccessToken: Boolean(token), tokenFromEnv: Boolean(process.env.NEXUS_ACCESS_TOKEN) },
+    settings: {
+      ...c.settings,
+      accessToken: '', hasAccessToken: Boolean(token), tokenFromEnv: Boolean(process.env.NEXUS_ACCESS_TOKEN),
+      webSearch: { ...ws, braveApiKey: '', hasBraveApiKey: Boolean(ws.braveApiKey) },
+    },
     providers: c.providers.map(publicProvider),
     sshServers: c.sshServers.map(publicSsh),
     mcpServers: c.mcpServers.map(publicMcp),
