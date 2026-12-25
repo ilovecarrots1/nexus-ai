@@ -91,76 +91,156 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => handleSshSocket(ws, url));
 });
 
-async function handleSshSocket(ws, url) {
-  const id = url.searchParams.get('id');
-  const serverCfg = getConfig().sshServers.find((s) => s.id === id);
-  const sendRaw = (obj) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
-  if (!serverCfg) {
-    sendRaw({ type: 'status', status: 'error', error: 'SSH-сервер не найден' });
-    return ws.close();
+// Живые SSH-сессии терминала: переживают краткий обрыв WebSocket
+// (сворачивание приложения, переключение сети) и отдают пропущенный вывод.
+const sshSessions = new Map(); // sessionId -> entry
+const SSH_SESSION_GRACE_MS = 120000;
+const SSH_BUFFER_LIMIT = 256 * 1024;
+
+function closeSshSession(entry) {
+  if (!entry || entry.closed) return;
+  entry.closed = true;
+  clearTimeout(entry.graceTimer);
+  entry.graceTimer = null;
+  sshSessions.delete(entry.id);
+  try { entry.stream?.end(); } catch { /* ignore */ }
+  try { entry.client?.end(); } catch { /* ignore */ }
+}
+
+function sshSend(ws, obj) {
+  if (ws && ws.readyState === 1) { try { ws.send(JSON.stringify(obj)); } catch { /* ignore */ } }
+}
+
+function sshOnData(entry, d) {
+  const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
+  if (!buf.length) return;
+  const end = entry.totalBytes + buf.length;
+  entry.totalBytes = end;
+  entry.buffer.push({ buf, end });
+  // Кольцевой буфер вывода: храним последние SSH_BUFFER_LIMIT байт
+  let over = entry.totalBytes - entry.bufferStart - SSH_BUFFER_LIMIT;
+  while (over > 0 && entry.buffer.length) {
+    const first = entry.buffer[0];
+    if (first.buf.length <= over) {
+      entry.buffer.shift();
+      entry.bufferStart = first.end;
+      over -= first.buf.length;
+    } else {
+      entry.buffer[0] = { buf: first.buf.subarray(over), end: first.end };
+      entry.bufferStart += over;
+      over = 0;
+    }
   }
+  const ws = entry.ws;
+  if (ws && ws.readyState === 1) {
+    try { ws.send(JSON.stringify({ type: 'data', data: buf.toString('base64'), seq: end })); } catch { /* ignore */ }
+  }
+}
 
-  let session = null;
-  let closed = false;
-  let sessionReady = false;
-  const pendingInput = [];
-
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    try { session?.stream?.end(); } catch { /* ignore */ }
-    try { session?.client?.end(); } catch { /* ignore */ }
+function bindSshSocket(ws, entry, replaySince = null) {
+  if (entry.ws && entry.ws !== ws) { try { entry.ws.close(); } catch { /* ignore */ } }
+  entry.ws = ws;
+  if (entry.graceTimer) { clearTimeout(entry.graceTimer); entry.graceTimer = null; }
+  let lastPong = Date.now();
+  ws.on?.('pong', () => { lastPong = Date.now(); });
+  const pingTimer = setInterval(() => {
+    if (ws.readyState !== 1) return;
+    // Мёртвый сокет (сеть пропала без FIN) рвём, чтобы клиент переподключился к той же сессии
+    if (Date.now() - lastPong > 65000) { try { ws.terminate?.(); } catch { try { ws.close(); } catch { /* ignore */ } } return; }
+    try { ws.ping(); } catch { /* ignore */ }
+  }, 25000);
+  pingTimer.unref?.();
+  const detach = () => {
     clearInterval(pingTimer);
+    if (entry.ws !== ws) return;
+    entry.ws = null;
+    if (entry.closed) return;
+    // Даём клиенту шанс вернуться и продолжить ту же сессию
+    entry.graceTimer = setTimeout(() => closeSshSession(entry), SSH_SESSION_GRACE_MS);
+    entry.graceTimer.unref?.();
   };
-  const pingTimer = setInterval(() => { if (ws.readyState === 1) { try { ws.ping(); } catch { /* ignore */ } } }, 25000);
-
-  ws.on('close', cleanup);
-  ws.on('error', cleanup);
+  ws.on('close', detach);
+  ws.on('error', detach);
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return; }
     if (msg.type === 'input' && typeof msg.data === 'string') {
       const buf = Buffer.from(msg.data, 'base64');
-      if (sessionReady && session) { try { session.stream.write(buf); } catch { /* ignore */ } }
-      else if (pendingInput.length < 50) pendingInput.push(buf);
-    } else if (msg.type === 'resize' && sessionReady && session) {
-      try { session.stream.setWindow(Math.max(10, Number(msg.rows) || 30), Math.max(20, Number(msg.cols) || 100)); } catch { /* ignore */ }
+      if (entry.sessionReady && entry.stream) { try { entry.stream.write(buf); } catch { /* ignore */ } }
+      else if (entry.pendingInput.length < 50) entry.pendingInput.push(buf);
+    } else if (msg.type === 'resize' && entry.sessionReady && entry.stream) {
+      try { entry.stream.setWindow(Math.max(10, Number(msg.rows) || 30), Math.max(20, Number(msg.cols) || 100)); } catch { /* ignore */ }
     } else if (msg.type === 'disconnect') {
-      cleanup();
+      closeSshSession(entry);
       try { ws.close(); } catch { /* ignore */ }
     }
   });
+  sshSend(ws, { type: 'status', status: 'connecting' });
+  if (replaySince !== null) {
+    // Досылаем только то, что клиент ещё не получил (по байтовому seq)
+    const since = Math.max(0, Number(replaySince) || 0);
+    for (const ch of entry.buffer) {
+      if (ch.end <= since) continue;
+      const skip = Math.max(0, since - (ch.end - ch.buf.length));
+      const part = skip > 0 ? ch.buf.subarray(skip) : ch.buf;
+      sshSend(ws, { type: 'data', data: part.toString('base64'), seq: ch.end });
+    }
+  }
+}
 
-  sendRaw({ type: 'status', status: 'connecting' });
+async function handleSshSocket(ws, url) {
+  const id = url.searchParams.get('id');
+  const serverCfg = getConfig().sshServers.find((s) => s.id === id);
+  if (!serverCfg) {
+    sshSend(ws, { type: 'status', status: 'error', error: 'SSH-сервер не найден' });
+    return ws.close();
+  }
+  const reqSession = url.searchParams.get('sessionId') || '';
+  const since = Number(url.searchParams.get('since') || 0) || 0;
+  let entry = reqSession ? sshSessions.get(reqSession) : null;
+  if (entry && (entry.serverId !== id || entry.closed)) entry = null;
+  if (entry) {
+    // Возврат к живой сессии: тот же shell, вывод с места обрыва
+    bindSshSocket(ws, entry, since);
+    sshSend(ws, { type: 'status', status: 'connected', sessionId: entry.id, resumed: true });
+    return;
+  }
+
+  entry = {
+    id: crypto.randomUUID(), serverId: id, ws: null, sessionReady: false,
+    client: null, stream: null, pendingInput: [], buffer: [], bufferStart: 0, totalBytes: 0,
+    closed: false, graceTimer: null,
+  };
+  sshSessions.set(entry.id, entry);
+  bindSshSocket(ws, entry, null);
   try {
-    session = await openShell(serverCfg, {
+    const opened = await openShell(serverCfg, {
       cols: Math.max(20, Number(url.searchParams.get('cols')) || 100),
       rows: Math.max(10, Number(url.searchParams.get('rows')) || 30),
     });
+    if (entry.closed) { try { opened.stream.end(); opened.client.end(); } catch { /* ignore */ } return; }
+    entry.client = opened.client;
+    entry.stream = opened.stream;
+    entry.sessionReady = true;
+    const onData = (d) => sshOnData(entry, d);
+    entry.stream.on('data', onData);
+    entry.stream.stderr?.on('data', onData);
+    entry.stream.on('error', (e) => { sshSend(entry.ws, { type: 'status', status: 'error', error: e.message || String(e) }); });
+    entry.stream.on('close', () => {
+      if (entry.closed) return;
+      sshSend(entry.ws, { type: 'status', status: 'disconnected' });
+      closeSshSession(entry);
+      try { entry.ws?.close(); } catch { /* ignore */ }
+    });
+    entry.client.on('error', (e) => { sshSend(entry.ws, { type: 'status', status: 'error', error: e.message || String(e) }); });
+    sshSend(entry.ws, { type: 'status', status: 'connected', sessionId: entry.id });
+    for (const buf of entry.pendingInput.splice(0)) {
+      try { entry.stream.write(buf); } catch { /* ignore */ }
+    }
   } catch (e) {
-    sendRaw({ type: 'status', status: 'error', error: e.message || String(e) });
-    cleanup();
-    return ws.close();
-  }
-  if (closed) { cleanup(); return; }
-
-  sessionReady = true;
-  sendRaw({ type: 'status', status: 'connected' });
-
-  const onData = (d) => sendRaw({ type: 'data', data: Buffer.from(d).toString('base64') });
-  session.stream.on('data', onData);
-  session.stream.stderr?.on('data', onData);
-  session.stream.on('close', () => {
-    if (closed) return;
-    sendRaw({ type: 'status', status: 'disconnected' });
-    cleanup();
-    try { ws.close(); } catch { /* ignore */ }
-  });
-  session.client.on('error', (e) => {
-    sendRaw({ type: 'status', status: 'error', error: e.message || String(e) });
-  });
-  for (const buf of pendingInput.splice(0)) {
-    try { session.stream.write(buf); } catch { /* ignore */ }
+    sshSend(entry.ws, { type: 'status', status: 'error', error: e.message || String(e) });
+    closeSshSession(entry);
+    try { entry.ws?.close(); } catch { /* ignore */ }
   }
 }
 
@@ -186,6 +266,7 @@ async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log('\nЗавершение работы…');
+  for (const entry of [...sshSessions.values()]) closeSshSession(entry);
   try { await mcp.stopAll(); } catch { /* ignore */ }
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();

@@ -261,7 +261,10 @@ const state = {
   abortRequested: false,
   live: null, // { segments: [], draft: {...} }
   liveStatus: null, // живой статус хода от сервера: { status, toolName, detail, since, step }
-  liveAttach: null, // переподключение к чужому/своему ходу: { convId, abort }
+  liveAttach: null, // переподключение к ходу: { convId, abort, token }
+  runToken: 0, // владелец текущего живого соединения (защита от гонки finally)
+  resumeBusy: false, lastResumeAt: 0,
+  renderLimit: 16, // сколько последних блоков истории рисуем (остальное — по кнопке)
   finalStatus: null, // краткий финальный статус («Готово · N шагов»), показывается ~6 с
   turnStartedAt: null,
   approvals: [],
@@ -269,9 +272,11 @@ const state = {
   popover: null,
   pendingAttachments: [],
   codeStore: new Map(),
-  ui: { openTools: new Set(), closedTools: new Set() },
+  ui: { openTools: new Set(), closedTools: new Set(), msgChunks: new Map(), msgFull: new Set() },
+  toolStore: new Map(),
   stickBottom: true,
   term: null, fit: null, termWs: null, termConnected: false, termServerId: null, termSelected: null, termDecoder: null,
+  termPending: [], termOffset: 0, termSessionId: null, termWanted: false, termReconnectTries: 0, termReconnectTimer: null,
   search: '',
   connected: false,
 };
@@ -323,23 +328,64 @@ function showServerScreen(errorMsg) {
 function hideServerScreen() { $('#server-screen').classList.add('hidden'); }
 
 async function resumeAfterBackground() {
-  // Вкладка снова активна: тихо проверяем связь и подтягиваем чат, если стрим оборвался
+  // Вкладка/приложение снова активно: сверяемся с сервером. Ход живёт на сервере,
+  // поэтому после сна/сворачивания мы либо переподключаемся к нему, либо забираем финал.
+  if (state.resumeBusy) return;
+  const now = Date.now();
+  if (now - state.lastResumeAt < 700) return;
+  state.resumeBusy = true;
+  state.lastResumeAt = now;
   try {
-    await api('/api/health');
+    await api('/api/health', { timeoutMs: 6000 });
     updateServerPill(true);
-    const paused = state.networkPaused;
+    const wasAway = state.backgroundDrop || state.networkPaused;
     state.backgroundDrop = false;
     state.networkPaused = false;
-    if (paused) {
-      if (state.current?.id) {
-        try { await reloadCurrentConversation(); } catch { /* связь ещё не восстановлена */ }
-        // Ход мог жить на сервере всё это время — подключаемся обратно вживую
-        checkRunningStream(state.current.id).catch(() => {});
+    syncWorkStatus();
+    const conv = state.current;
+    if (!conv) return;
+    let st = null;
+    try { st = await api(`/api/chat/status?conversationId=${encodeURIComponent(conv.id)}`, { timeoutMs: 6000 }); } catch { return; }
+    if (state.current?.id !== conv.id) return;
+    let info = st?.stream || null;
+    if (!info?.active && state.streaming) {
+      // Ход мог стартовать в тот же момент — короткая перепроверка
+      await sleep(450);
+      if (state.current?.id !== conv.id) return;
+      try { st = await api(`/api/chat/status?conversationId=${encodeURIComponent(conv.id)}`, { timeoutMs: 6000 }); } catch { /* ignore */ }
+      info = st?.stream || null;
+    }
+    if (info?.active) {
+      const attached = state.liveAttach?.convId === conv.id;
+      if (!attached || wasAway) {
+        // Переподключаемся: сервер отдаст весь буфер событий хода с начала
+        attachToRun(conv.id, info);
       }
-      toast('Связь восстановлена', 'ok', 2000);
+      return;
+    }
+    if (state.streaming) {
+      // Ход завершился, пока вкладка спала или сеть пропадала — показываем сохранённый ответ
+      detachLiveUI();
+      updateStreamingUI();
+      showFinalStatus('Готово', 'done', 'check');
+      try { await reloadCurrentConversation(); } catch { /* ignore */ }
+      loadConversations().catch(() => {});
+      return;
+    }
+    if (wasAway) {
+      // Ничего не идёт: проверяем, не изменился ли чат (автономка / другое устройство)
+      try {
+        const { conversations } = await api('/api/conversations', { timeoutMs: 8000 });
+        state.conversations = conversations || state.conversations;
+        renderConvList();
+        const entry = state.conversations.find((c) => c.id === conv.id);
+        if (!entry || entry.updatedAt !== conv.updatedAt) await reloadCurrentConversation();
+      } catch { /* ignore */ }
     }
   } catch {
     updateServerPill(false);
+  } finally {
+    state.resumeBusy = false;
   }
 }
 
@@ -434,15 +480,47 @@ let mermaidSeq = 0;
 function mermaidTheme() {
   return document.documentElement.dataset.theme === 'light' ? 'default' : 'dark';
 }
-async function renderMermaidBlocks(scope = document) {
-  const mm = window.mermaid;
-  if (!mm || state.streaming) return;
-  try { mm.initialize({ startOnLoad: false, theme: mermaidTheme(), securityLevel: 'strict', fontFamily: 'inherit' }); } catch { /* ignore */ }
-  const blocks = [...scope.querySelectorAll('.md pre > code.language-mermaid')];
-  for (const code of blocks) {
-    const pre = code.closest('pre');
+// Ленивый рендер mermaid: диаграммы строятся только когда блок близко к экрану,
+// а не все сразу (в длинных чатах их десятки — это главный источник фризов).
+let mermaidIO = null;
+const mermaidQueue = [];
+let mermaidBusy = false;
+let mermaidLoading = null;
+// mermaid.min.js весит 3.5 МБ — грузим только когда на экране реально есть диаграмма
+function ensureMermaid() {
+  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (!mermaidLoading) {
+    mermaidLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/vendor/mermaid.min.js';
+      s.onload = () => resolve(window.mermaid);
+      s.onerror = () => { mermaidLoading = null; reject(new Error('Не удалось загрузить mermaid')); };
+      document.head.appendChild(s);
+    });
+  }
+  return mermaidLoading;
+}
+function queueMermaidRender(code) {
+  if (!code?.isConnected) return;
+  mermaidQueue.push(code);
+  if (mermaidBusy) return;
+  mermaidBusy = true;
+  setTimeout(processMermaidQueue, 0);
+}
+async function processMermaidQueue() {
+  if (mermaidQueue.length && !window.mermaid) {
+    const loaded = await ensureMermaid().catch(() => null);
+    if (!loaded) { mermaidBusy = false; return; }
+  }
+  while (mermaidQueue.length) {
+    const code = mermaidQueue.shift();
+    const pre = code?.closest?.('pre');
+    if (!code?.isConnected || !pre) continue;
     const src = code.textContent || '';
-    if (!pre || !src.trim()) continue;
+    if (!src.trim()) continue;
+    const mm = window.mermaid;
+    if (!mm) break;
+    try { mm.initialize({ startOnLoad: false, theme: mermaidTheme(), securityLevel: 'strict', fontFamily: 'inherit' }); } catch { /* ignore */ }
     const id = 'mm-' + (++mermaidSeq);
     try {
       const { svg } = await mm.render(id, src);
@@ -453,6 +531,26 @@ async function renderMermaidBlocks(scope = document) {
       pre.replaceWith(wrap);
     } catch { pre.classList.add('mermaid-error'); }
   }
+  mermaidBusy = false;
+}
+function watchMermaidBlock(code) {
+  if (!('IntersectionObserver' in window)) { queueMermaidRender(code); return; }
+  if (!mermaidIO) {
+    mermaidIO = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const c = en.target;
+        mermaidIO.unobserve(c);
+        queueMermaidRender(c);
+      }
+    }, { root: document.querySelector('#messages'), rootMargin: '400px 0px' });
+  }
+  mermaidIO.observe(code);
+}
+async function renderMermaidBlocks(scope = document) {
+  if (state.streaming) return;
+  const blocks = [...scope.querySelectorAll('.md pre > code.language-mermaid:not([data-mm-queued])')];
+  for (const code of blocks) { code.dataset.mmQueued = '1'; watchMermaidBlock(code); }
 }
 async function rethemeMermaid() {
   const mm = window.mermaid;
@@ -473,7 +571,77 @@ async function rethemeMermaid() {
 }
 
 let codeSeq = 0;
-function enhanceRich(root) {
+let hljsLoading = null;
+function ensureHighlight() {
+  if (window.hljs) return Promise.resolve(window.hljs);
+  if (!hljsLoading) {
+    hljsLoading = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/vendor/highlight.min.js';
+      s.onload = () => resolve(window.hljs);
+      s.onerror = () => { hljsLoading = null; reject(new Error('Не удалось загрузить highlight.js')); };
+      document.head.appendChild(s);
+    });
+  }
+  return hljsLoading;
+}
+let codeIO = null;
+const codeHighlightQueue = [];
+let codeHighlightBusy = false;
+function queueCodeHighlight(code, lang, raw) {
+  if (!code?.isConnected) return;
+  codeHighlightQueue.push({ code, lang, raw });
+  if (codeHighlightBusy) return;
+  codeHighlightBusy = true;
+  setTimeout(async () => {
+    // Один аккуратный проход: грузим highlight.js только когда код реально виден
+    const hljs = await ensureHighlight().catch(() => null);
+    if (!hljs) { codeHighlightBusy = false; return; }
+    while (codeHighlightQueue.length) {
+      const job = codeHighlightQueue.shift();
+      const { code: c, lang, raw } = job;
+      if (!c?.isConnected || c.dataset.hlDone) continue;
+      c.dataset.hlDone = '1';
+      try {
+        if (lang === 'mermaid' || lang === 'text' || lang === 'plaintext') continue;
+        if (lang && hljs.getLanguage(lang)) {
+          if (raw.length < 40000) { c.classList.add(`language-${lang}`); hljs.highlightElement(c); }
+        } else if (!lang && raw.length < 8000) {
+          hljs.highlightElement(c);
+        }
+      } catch { /* игнорируем ошибки подсветки */ }
+      // Даём браузеру отрисовать кадр между блоками
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    codeHighlightBusy = false;
+  }, 0);
+}
+function watchCodeBlock(code, lang, raw) {
+  if (!window.IntersectionObserver) { queueCodeHighlight(code, lang, raw); return; }
+  if (!codeIO) {
+    codeIO = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const c = e.target;
+        codeIO.unobserve(c);
+        queueCodeHighlight(c, c.dataset.hlLang || '', c.textContent || '');
+      }
+    }, { root: null, rootMargin: '500px 0px' });
+  }
+  code.dataset.hlLang = lang || '';
+  codeIO.observe(code);
+}
+
+function enhanceRich(root, { light = false } = {}) {
+  if (light) {
+    // Живой стрим: без подсветки и обёрток (они пересоздавались бы на каждом кадре).
+    // Финальный рендер после хода добавит подсветку и кнопки копирования.
+    root.querySelectorAll('.md a[href]').forEach((a) => {
+      const href = a.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href) || href.startsWith('mailto:')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+    });
+    return;
+  }
   root.querySelectorAll('pre > code').forEach((code) => {
     const pre = code.parentElement;
     if (!pre || pre.parentElement?.classList.contains('code-block')) return;
@@ -482,13 +650,8 @@ function enhanceRich(root) {
     let lang = (m ? m[1] : '').toLowerCase();
     if (lang === 'sh') lang = 'bash';
     const raw = code.textContent || '';
-    try {
-      if (window.hljs) {
-        if (lang && hljs.getLanguage(lang)) { code.classList.add(`language-${lang}`); hljs.highlightElement(code); }
-        else if (lang === 'text' || lang === 'plaintext') { /* без подсветки */ }
-        else if (raw.length < 30000) hljs.highlightElement(code);
-      }
-    } catch { /* игнорируем ошибки подсветки */ }
+    // Подсветка — лениво, когда блок появляется рядом с экраном (highlight.js тяжёлый)
+    watchCodeBlock(code, lang, raw);
     const id = 'c' + (++codeSeq);
     const canPreview = ['html', 'htm', 'svg'].includes(lang);
     state.codeStore.set(id, { lang, code: raw });
@@ -700,6 +863,21 @@ function forceOpenTool(id) {
   state.ui.closedTools.delete(id);
 }
 
+function clipForUi(text, max = 6000) {
+  const s = String(text ?? '');
+  return s.length > max ? `${s.slice(0, max)}\n…[показано ${max} из ${s.length} символов]` : s;
+}
+
+function toolDetailsInnerHtml(tc, status) {
+  const argsText = clipForUi(prettyArgs(tc.arguments), 3000);
+  const resultText = tc.result !== undefined && tc.result !== null ? clipForUi(tc.result, 8000) : null;
+  return `<div class="tool-details-inner">
+    <div><div class="tool-section-title">Аргументы</div><pre class="tool-pre">${esc(argsText)}</pre></div>
+    ${resultText !== null ? `<div><div class="tool-section-title">Результат</div><pre class="tool-pre">${esc(resultText)}</pre></div>` : ''}
+    ${tc.description && status === 'awaiting' ? `<div class="tool-desc">${esc(tc.description)}</div>` : ''}
+  </div>`;
+}
+
 function toolCallsHtml(tools) {
   return `<div class="tool-calls">${tools.map((tc) => {
     const status = TOOL_STATUS[tc.status] ? tc.status : 'ok';
@@ -707,7 +885,9 @@ function toolCallsHtml(tools) {
     const open = status === 'awaiting' ? !state.ui.closedTools.has(tc.id) : state.ui.openTools.has(tc.id);
     const src = TOOL_SRC_ICON[tc.source] ? tc.source : 'plugin';
     const cls = [status === 'awaiting' ? 'awaiting' : '', (status === 'error' || status === 'denied') ? 'error' : '', open ? 'open' : ''].join(' ');
-    const argsText = prettyArgs(tc.arguments);
+    // Детали (аргументы/результат) объёмные — храним строкой и вставляем в DOM
+    // только при раскрытии карточки, иначе сотни инструментов тормозят рендер.
+    state.toolStore.set(tc.id, toolDetailsInnerHtml(tc, status));
     const stateIcon = st.spin ? `<span class="spin" style="display:inline-flex">${icon(st.icon)}</span>` : icon(st.icon);
     return `<div class="tool-card ${cls}" data-tool-id="${esc(tc.id)}">
       <div class="tool-head" data-action="toggle-tool" data-tool-id="${esc(tc.id)}">
@@ -716,13 +896,45 @@ function toolCallsHtml(tools) {
         <span class="tool-state ${st.cls}">${stateIcon}${st.label}${status === 'ok' && tc.durationMs ? ` · ${fmtDur(tc.durationMs)}` : ''}</span>
         ${icon('chevron-right', 'tool-caret')}
       </div>
-      <div class="tool-details"><div class="tool-details-inner">
-        <div><div class="tool-section-title">Аргументы</div><pre class="tool-pre">${esc(argsText)}</pre></div>
-        ${tc.result !== undefined && tc.result !== null ? `<div><div class="tool-section-title">Результат</div><pre class="tool-pre">${esc(tc.result)}</pre></div>` : ''}
-        ${tc.description && status === 'awaiting' ? `<div class="tool-desc">${esc(tc.description)}</div>` : ''}
-      </div></div>
+      <div class="tool-details">${open ? state.toolStore.get(tc.id) : ''}</div>
     </div>`;
   }).join('')}</div>`;
+}
+
+const LONG_MSG_CHUNK = 12000;
+function splitMsgChunks(content) {
+  const out = [];
+  let i = 0;
+  while (i < content.length) {
+    let end = Math.min(content.length, i + LONG_MSG_CHUNK);
+    if (end < content.length) {
+      const cut = content.lastIndexOf('\n', end);
+      if (cut > i + LONG_MSG_CHUNK * 0.55) end = cut + 1;
+    }
+    out.push(content.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+function renderLongContentHtml(msgKey, content) {
+  if (content.length <= LONG_MSG_CHUNK) return renderMarkdown(content);
+  if (state.ui.msgFull.has(msgKey)) return `<pre class="long-full">${esc(content)}</pre>`;
+  const chunks = splitMsgChunks(content);
+  const shown = Math.max(1, Math.min(chunks.length, Number(state.ui.msgChunks.get(msgKey)) || 1));
+  let html = chunks.slice(0, shown).map((c) => renderMarkdown(c)).join('');
+  if (shown < chunks.length) {
+    const shownChars = chunks.slice(0, shown).reduce((a, c) => a + c.length, 0);
+    html += `<div class="long-msg-note"><span>Показано ${shownChars.toLocaleString('ru-RU')} из ${content.length.toLocaleString('ru-RU')} символов</span><div class="long-msg-actions"><button class="btn sm" data-action="more-msg" data-msg-key="${esc(msgKey)}">Показать ещё +${Math.min(LONG_MSG_CHUNK, content.length - shownChars).toLocaleString('ru-RU')}</button><button class="btn sm ghost" data-action="all-msg" data-msg-key="${esc(msgKey)}">Показать всё текстом</button></div></div>`;
+  }
+  return html;
+}
+function updateLongMsgDom(msgKey) {
+  const target = [...document.querySelectorAll('#messages [data-msg-key]')].find((el) => el.dataset.msgKey === msgKey);
+  if (!target) return;
+  const m = state.current?.messages?.find((x) => (x.id || '') === msgKey);
+  if (!m) return;
+  target.innerHTML = renderLongContentHtml(msgKey, m.content || '');
+  enhanceRich(target);
 }
 
 // Ход агента — это ОДНО сообщение: шаги и вызовы инструментов группируются в один блок,
@@ -777,7 +989,7 @@ function extraMsgHtml(m) {
 }
 
 /** Единое сообщение-ход: все шаги агента и инструменты в одном блоке (как в OpenCode). */
-function assistantRunHtml({ run, streaming = false, live = false, canRegenerate = false, canContinue = false }) {
+function assistantRunHtml({ run, streaming = false, live = false, draft = false, canRegenerate = false, canContinue = false }) {
   const msgs = run.msgs || [];
   if (!msgs.length) return '';
   const last = msgs[msgs.length - 1];
@@ -785,12 +997,13 @@ function assistantRunHtml({ run, streaming = false, live = false, canRegenerate 
   const modelLabel = model?.modelId || '';
   const agentName = [...msgs].reverse().find((m) => m.agent)?.agent || 'ИИ';
   const showReasoning = state.data?.settings?.showReasoning !== false;
-  const reasoningText = msgs.map((m) => m.reasoning || '').filter(Boolean).join('\n\n');
+  const rawReasoning = msgs.map((m) => m.reasoning || '').filter(Boolean).join('\n\n');
+  const reasoningText = rawReasoning.length > 8000 ? `${rawReasoning.slice(0, 8000)}\n\n… (размышления сокращены: ${rawReasoning.length.toLocaleString('ru-RU')} симв.)` : rawReasoning;
   const hasReasoning = showReasoning && Boolean(reasoningText);
   const contentMsgs = msgs.filter((m) => m.content);
   const tools = run.tools || [];
   const hasAny = hasReasoning || contentMsgs.length > 0 || tools.length > 0;
-  let h = `<div class="msg assistant ${last.error ? 'error' : ''}" data-id="${esc(last.id || '')}">`;
+  let h = `<div class="msg assistant ${last.error ? 'error' : ''}${draft ? ' draft' : ''}" data-id="${esc(last.id || '')}">`;
   h += `<div class="avatar">${icon('logo')}</div><div class="msg-body">`;
   h += `<div class="msg-head"><strong>${esc(agentName)}</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
   if (msgs.length > 1) h += `<span class="badge">${msgs.length} ${msgs.length < 5 ? 'шага' : 'шагов'}</span>`;
@@ -798,10 +1011,20 @@ function assistantRunHtml({ run, streaming = false, live = false, canRegenerate 
   if (live && tools.some((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending')) h += '<span class="badge accent">агент</span>';
   h += '</div>';
   if (hasReasoning) {
-    h += `<div class="reasoning ${streaming ? 'open streaming' : ''}"><button class="reasoning-toggle" data-action="toggle-reasoning">${icon('chevron-right')}<span class="r-label">Размышления</span></button><div class="reasoning-body">${esc(reasoningText)}</div></div>`;
+    h += `<div class="reasoning ${streaming ? 'open streaming' : ''}${draft ? ' draft-reasoning' : ''}"><button class="reasoning-toggle" data-action="toggle-reasoning">${icon('chevron-right')}<span class="r-label">Размышления</span></button><div class="reasoning-body">${esc(reasoningText)}</div></div>`;
   }
   for (const m of contentMsgs) {
-    h += `<div class="md ${streaming && m === last ? 'stream-cursor' : ''}">${renderMarkdown(m.content)}</div>`;
+    const isDraftMd = draft && streaming && m === last;
+    const msgKey = m.id || `msg-${m.createdAt || ''}-${m.content.length}`;
+    let mdHtml;
+    if (isDraftMd && streaming) {
+      // Во время стрима длинный ответ показываем хвостом, чтобы не парсить сотни КБ на каждый дельта-кадр
+      const body = m.content.length > 24000 ? `…\n${m.content.slice(-16000)}` : m.content;
+      mdHtml = renderMarkdown(body);
+    } else {
+      mdHtml = renderLongContentHtml(msgKey, m.content);
+    }
+    h += `<div class="md ${streaming && m === last ? 'stream-cursor' : ''}" data-msg-key="${esc(msgKey)}"${isDraftMd ? ' data-draft-md="1"' : ''}>${mdHtml}</div>`;
   }
   if (tools.length) h += toolCallsHtml(tools);
   if (streaming && !hasAny) h += '<div class="typing-dots"><i></i><i></i><i></i></div>';
@@ -820,48 +1043,89 @@ function assistantRunHtml({ run, streaming = false, live = false, canRegenerate 
   return h;
 }
 
+function liveRunPayload() {
+  const live = state.live;
+  if (!live) return null;
+  const segs = live.segments || [];
+  const d = live.draft;
+  const msgs = [...segs];
+  if (d) msgs.push(d);
+  if (!msgs.length) return null;
+  const tools = [];
+  for (const s of segs) tools.push(...(s.toolCalls || []));
+  if (d) tools.push(...(d.toolCalls || []));
+  return { kind: 'run', msgs, tools, lastIndex: -1 };
+}
+
+let liveRunRaf = null;
+function scheduleLiveRunUpdate() {
+  if (liveRunRaf) return;
+  liveRunRaf = requestAnimationFrame(() => {
+    liveRunRaf = null;
+    updateLiveRunDom();
+  });
+}
+
+/** Перерисовывает ТОЛЬКО живой ход (один блок), не трогая историю чата. */
+function updateLiveRunDom() {
+  const box = $('#live-run');
+  if (!box) {
+    if (state.live && state.current) renderMessages();
+    return;
+  }
+  const run = liveRunPayload();
+  if (!run) { box.innerHTML = ''; return; }
+  box.innerHTML = assistantRunHtml({ run, streaming: true, live: true, draft: true });
+  const root = box.firstElementChild;
+  if (root) enhanceRich(root, { light: true });
+  $('#empty-state')?.classList.add('hidden');
+  scrollToBottom(false);
+}
+
 function renderMessages(opts = {}) {
   const box = $('#messages');
   if (!box) return;
   const conv = state.current;
   const msgs = conv?.messages || [];
   const normalized = normalizeRender(msgs);
+  const total = normalized.length;
+  const limit = Math.max(4, Number(state.renderLimit) || 16);
+  const start = Math.max(0, total - limit);
+  const hiddenCount = start;
   let lastAssistantIndex = -1;
   for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === 'assistant') { lastAssistantIndex = i; break; }
-  let html = '';
-  for (const item of normalized) {
-    if (item.kind === 'user') html += userMsgHtml(item.msg, item.index);
-    else if (item.kind === 'extra') html += extraMsgHtml(item.msg);
-    else html += assistantRunHtml({
+  let historyHtml = '';
+  if (hiddenCount > 0) {
+    historyHtml += `<div class="load-earlier-wrap"><button class="load-earlier-btn" data-action="load-earlier">${icon('chevron-up')}Показать предыдущие сообщения <span>+${Math.min(hiddenCount, limit)}</span></button></div>`;
+  }
+  for (let k = start; k < total; k++) {
+    const item = normalized[k];
+    if (item.kind === 'user') historyHtml += userMsgHtml(item.msg, item.index);
+    else if (item.kind === 'extra') historyHtml += extraMsgHtml(item.msg);
+    else historyHtml += assistantRunHtml({
       run: item,
       canRegenerate: item.lastIndex === lastAssistantIndex && !state.streaming,
       canContinue: item.lastIndex === lastAssistantIndex && !state.streaming && !item.msgs[item.msgs.length - 1].error && Boolean(item.msgs[item.msgs.length - 1].content),
     });
   }
-  let liveVisible = false;
-  if (state.live) {
-    // Живой ход — тоже ОДНО сообщение: завершённые шаги + текущий черновик
-    const segs = state.live.segments || [];
-    const d = state.live.draft;
-    const runMsgs = [...segs];
-    if (d) runMsgs.push(d);
-    const runTools = [];
-    for (const s of segs) runTools.push(...(s.toolCalls || []));
-    if (d) runTools.push(...(d.toolCalls || []));
-    if (runMsgs.length) {
-      liveVisible = true;
-      html += assistantRunHtml({ run: { kind: 'run', msgs: runMsgs, tools: runTools, lastIndex: -1 }, streaming: true, live: true });
-    }
-  }
+  let liveHtml = '';
+  const run = liveRunPayload();
+  const liveVisible = Boolean(run);
+  if (run) liveHtml = assistantRunHtml({ run, streaming: true, live: true, draft: true });
   // Прерванный ответ: последнее сообщение — от пользователя и ничего не генерируется.
   // Так бывает, когда приложение закрыли во время генерации — предлагаем продолжить.
   // Дополнение (kind: 'extra') — не вопрос, заметку о нём не показываем.
+  let tailHtml = '';
   const lastMsg = msgs[msgs.length - 1];
   if (!state.streaming && !state.live && lastMsg && lastMsg.role === 'user' && lastMsg.kind !== 'extra') {
-    html += `<div class="msg-error resume-note">${icon('alert')}<div><strong>Ответ не был получен</strong><br>Генерация прервалась (приложение закрыли или связь оборвалась).<div class="resume-actions"><button class="btn sm primary" data-action="regenerate">${icon('refresh')}Сгенерировать ответ</button></div></div></div>`;
+    tailHtml = `<div class="msg-error resume-note">${icon('alert')}<div><strong>Ответ не был получен</strong><br>Генерация прервалась (приложение закрыли или связь оборвалась).<div class="resume-actions"><button class="btn sm primary" data-action="regenerate">${icon('refresh')}Сгенерировать ответ</button></div></div></div>`;
   }
-  box.innerHTML = html;
+  box.innerHTML = `<div id="history-list">${historyHtml}</div><div id="live-run">${liveHtml}</div><div id="chat-tail">${tailHtml}</div>`;
   enhanceRich(box);
+  if (liveVisible) {
+    const root = box.querySelector('#live-run .msg');
+    if (root) enhanceRich(root, { light: true });
+  }
   const hasContent = normalized.length > 0 || liveVisible;
   $('#empty-state').classList.toggle('hidden', hasContent);
   if (opts.forceScroll || state.stickBottom) {
@@ -869,6 +1133,28 @@ function renderMessages(opts = {}) {
     state.stickBottom = true;
   }
   updateTitle();
+}
+
+function loadEarlierMessages() {
+  const before = { h: $('#messages')?.scrollHeight || 0, top: $('#messages')?.scrollTop || 0 };
+  state.renderLimit = (Number(state.renderLimit) || 16) + 16;
+  const box = $('#messages');
+  state.stickBottom = false;
+  renderMessages();
+  if (box) box.scrollTop = before.top + Math.max(0, box.scrollHeight - before.h);
+}
+
+/** Добавляет дополнение задания в историю без полной перерисовки чата. */
+function appendExtraMessageToDom(m, replaceLast = false) {
+  const list = $('#history-list');
+  if (!list) { renderMessages(); return; }
+  const html = extraMsgHtml(m);
+  if (replaceLast) {
+    const nodes = list.querySelectorAll('.msg.extra-msg');
+    const last = nodes[nodes.length - 1];
+    if (last) { last.outerHTML = html; return; }
+  }
+  list.insertAdjacentHTML('beforeend', html);
 }
 
 function scrollToBottom(force = false) {
@@ -1218,6 +1504,10 @@ async function openConversation(id) {
   try {
     const { conversation } = await api(`/api/conversations/${id}`);
     state.current = conversation;
+    state.renderLimit = 16;
+    state.ui.msgChunks = new Map();
+    state.ui.msgFull = new Set();
+    state.toolStore = new Map();
     state.live = null;
     state.liveStatus = null;
     try { localStorage.setItem('nexus.lastConv', id); } catch { /* ignore */ }
@@ -1247,6 +1537,7 @@ async function newChat() {
     ensureModel();
     const { conversation } = await api('/api/conversations', { method: 'POST', body: JSON.stringify({ model: state.currentModel }) });
     state.current = conversation;
+    state.renderLimit = 16;
     state.live = null;
     try { localStorage.setItem('nexus.lastConv', conversation.id); } catch { /* ignore */ }
     state.conversations.unshift({ id: conversation.id, title: conversation.title, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt, model: conversation.model, pinned: false, messageCount: 0, preview: '' });
@@ -1502,31 +1793,46 @@ function findLiveToolCall(id) {
   return (state.live.draft?.toolCalls || []).find((x) => x.id === id) || null;
 }
 
-let draftRaf = null;
+let draftRaf = null, draftTimer = null, draftLastAt = 0;
 function scheduleDraftDelta() {
-  if (draftRaf) return;
-  draftRaf = requestAnimationFrame(() => {
-    draftRaf = null;
-    const d = state.live?.draft;
-    if (!d) return;
-    const msgEl = document.querySelector('.msg.draft');
-    const md = msgEl?.querySelector('.md');
-    if (!msgEl || !md) { if (state.live) renderMessages(); return; }
-    md.innerHTML = renderMarkdown(d.content);
-    enhanceRich(md);
-    const dots = msgEl.querySelector('.typing-dots');
-    if (dots) dots.remove();
-    scrollToBottom(false);
-  });
+  if (draftRaf || draftTimer) return;
+  // Не чаще ~12 раз в секунду: длинный markdown не обязан перерисовываться на каждый кадр
+  const wait = Math.max(0, 80 - (performance.now() - draftLastAt));
+  draftTimer = setTimeout(() => {
+    draftTimer = null;
+    draftRaf = requestAnimationFrame(() => {
+      draftRaf = null;
+      draftLastAt = performance.now();
+      flushDraftDelta();
+    });
+  }, wait);
+}
+
+function flushDraftDelta() {
+  const d = state.live?.draft;
+  if (!d) return;
+  const msgEl = document.querySelector('#live-run .msg.draft');
+  if (!msgEl) { if (state.live) updateLiveRunDom(); return; }
+  const md = msgEl.querySelector('[data-draft-md]');
+  if (!md) { if (d.content) updateLiveRunDom(); return; }
+  const body = d.content.length > 24000 ? `…\n${d.content.slice(-16000)}` : d.content;
+  md.innerHTML = renderMarkdown(body);
+  enhanceRich(md, { light: true });
+  const dots = msgEl.querySelector('.typing-dots');
+  if (dots) dots.remove();
+  scrollToBottom(false);
 }
 
 function updateDraftReasoning() {
   const d = state.live?.draft;
   if (!d) return;
-  const msgEl = document.querySelector('.msg.draft');
+  const msgEl = document.querySelector('#live-run .msg.draft');
   if (!msgEl) return;
   const rb = msgEl.querySelector('.reasoning-body');
-  if (rb) rb.textContent = d.reasoning;
+  if (rb) {
+    const segs = state.live.segments || [];
+    rb.textContent = [...segs.map((s) => s.reasoning || ''), d.reasoning].filter(Boolean).join('\n\n');
+  }
   const dots = msgEl.querySelector('.typing-dots');
   if (dots && (d.reasoning || d.content)) dots.remove();
   scrollToBottom(false);
@@ -1537,10 +1843,39 @@ function handleChatEvent(ev) {
   // События чужого хода (пользователь переключил чат до отцепления) — игнорируем
   if (state.liveAttach && convId && state.liveAttach.convId !== convId) return;
   switch (ev.type) {
+    case 'snapshot': {
+      // Полный снимок идущего хода от сервера (переподключение после сна/вкладки)
+      const snap = ev.snapshot;
+      if (!snap) break;
+      const draft = snap.draft || emptyDraft();
+      state.live = { segments: snap.segments || [], draft };
+      state.liveStatus = snap.live || state.liveStatus;
+      if (snap.startedAt) state.turnStartedAt = snap.startedAt;
+      if (snap.title && state.current) { state.current.title = snap.title; updateTitle(); }
+      const msgs = state.current?.messages;
+      if (msgs && Array.isArray(snap.extras)) {
+        for (const m of snap.extras) {
+          if (m && !msgs.some((x) => x.id === m.id)) msgs.push(m);
+        }
+      }
+      const tools = [];
+      for (const seg of snap.segments || []) tools.push(...(seg.toolCalls || []));
+      tools.push(...(draft.toolCalls || []));
+      for (const tc of tools) {
+        if (tc.status !== 'awaiting' || !tc.approvalId) continue;
+        if (state.activeApproval?.approvalId === tc.approvalId) continue;
+        if (state.approvals.some((a) => a.approvalId === tc.approvalId)) continue;
+        enqueueApproval({ approvalId: tc.approvalId, toolCallId: tc.id, name: tc.name, title: tc.title, source: tc.source, description: tc.description, arguments: tc.arguments });
+      }
+      renderMessages();
+      updateLiveStatusBar();
+      scrollToBottom(true);
+      break;
+    }
     case 'start':
       state.live = { segments: [], draft: emptyDraft() };
       state.turnStartedAt = Date.now();
-      renderMessages();
+      updateLiveRunDom();
       scrollToBottom(true);
       break;
     case 'title':
@@ -1557,8 +1892,7 @@ function handleChatEvent(ev) {
         live.segments.push(d);
       }
       live.draft = emptyDraft();
-      renderMessages();
-      scrollToBottom(false);
+      scheduleLiveRunUpdate();
       break;
     }
     case 'delta': {
@@ -1573,23 +1907,21 @@ function handleChatEvent(ev) {
       const d = state.live.draft || (state.live.draft = emptyDraft());
       const first = !d.reasoning;
       d.reasoning += ev.text || '';
-      if (first) { renderMessages(); scrollToBottom(false); } else updateDraftReasoning();
+      if (first) scheduleLiveRunUpdate(); else updateDraftReasoning();
       break;
     }
     case 'tool_call': {
       if (!state.live) break;
       const d = state.live.draft || (state.live.draft = emptyDraft());
       d.toolCalls.push({ id: ev.toolCallId, name: ev.name, title: ev.title, source: ev.source, arguments: ev.arguments, status: 'pending', requiresApproval: Boolean(ev.requiresApproval) });
-      renderMessages();
-      scrollToBottom(false);
+      scheduleLiveRunUpdate();
       break;
     }
     case 'approval_request': {
       const tc = findLiveToolCall(ev.toolCallId);
       if (tc) { tc.status = 'awaiting'; tc.approvalId = ev.approvalId; tc.description = ev.description; state.ui.closedTools.delete(tc.id); }
       enqueueApproval(ev);
-      renderMessages();
-      scrollToBottom(false);
+      scheduleLiveRunUpdate();
       break;
     }
     case 'approval_resolved': {
@@ -1600,8 +1932,7 @@ function handleChatEvent(ev) {
     case 'tool_running': {
       const tc = findLiveToolCall(ev.toolCallId);
       if (tc) tc.status = 'running';
-      renderMessages();
-      scrollToBottom(false);
+      scheduleLiveRunUpdate();
       break;
     }
     case 'tool_result': {
@@ -1613,8 +1944,7 @@ function handleChatEvent(ev) {
         tc.durationMs = ev.durationMs;
         if (ev.isError) forceOpenTool(tc.id);
       }
-      renderMessages();
-      scrollToBottom(false);
+      scheduleLiveRunUpdate();
       break;
     }
     case 'usage':
@@ -1635,9 +1965,10 @@ function handleChatEvent(ev) {
       if (msgs && ev.message) {
         const m = ev.message;
         const lastEx = msgs[msgs.length - 1];
-        if (lastEx?.kind === 'extra' && lastEx.role === 'user' && lastEx.content === m.content) msgs[msgs.length - 1] = m;
+        const replace = Boolean(lastEx?.kind === 'extra' && lastEx.role === 'user' && lastEx.content === m.content);
+        if (replace) msgs[msgs.length - 1] = m;
         else msgs.push(m);
-        renderMessages();
+        appendExtraMessageToDom(m, replace);
         scrollToBottom(false);
       }
       break;
@@ -1754,9 +2085,16 @@ function buildWorkPing() { /* пинг делает сервер (автоном
 
 /** Отцепить клиент от хода (НЕ отменяя генерацию на сервере). */
 function detachLiveUI() {
+  // Новый токен делает finally старого соединения неактуальным (иначе его
+  // завершение затрёт состояние нового подключения — гонка при переподключении)
+  state.runToken = (Number(state.runToken) || 0) + 1;
   if (state.liveAttach?.abort) { try { state.liveAttach.abort(); } catch { /* ignore */ } }
   state.liveAttach = null;
   if (state.abortController && !state.abortRequested) { try { state.abortController.abort(); } catch { /* ignore */ } }
+  state.abortController = null;
+  if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
+  if (draftRaf) { cancelAnimationFrame(draftRaf); draftRaf = null; }
+  if (liveRunRaf) { cancelAnimationFrame(liveRunRaf); liveRunRaf = null; }
   state.streaming = false;
   state.live = null;
   state.liveStatus = null;
@@ -1782,7 +2120,9 @@ async function checkRunningStream(convId) {
 /** Подключение к идущему серверному ходу: догоняем пропущенное и смотрим вживую. */
 async function attachToRun(convId, info) {
   detachLiveUI();
+  const token = state.runToken;
   state.streaming = true;
+  state.abortRequested = false;
   state.live = { segments: [], draft: emptyDraft() };
   state.liveStatus = info?.live || null;
   state.turnStartedAt = info?.startedAt || Date.now();
@@ -1793,19 +2133,55 @@ async function attachToRun(convId, info) {
   renderMessages();
   scrollToBottom(true);
   const ctrl = new AbortController();
-  state.liveAttach = { convId, abort: () => ctrl.abort() };
+  state.liveAttach = { convId, abort: () => ctrl.abort(), token };
   const headers = {};
   if (state.token) headers['X-Access-Token'] = state.token;
+  let terminal = false;
+  const onEv = (ev) => {
+    if (ev.type === 'done' || ev.type === 'error' || ev.type === 'aborted' || ev.type === 'idle') terminal = true;
+    handleChatEvent(ev);
+  };
   try {
     const res = await fetch(apiUrl(`/api/chat/events?conversationId=${encodeURIComponent(convId)}`), { headers, signal: ctrl.signal });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    await readSSE(res, handleChatEvent);
-  } catch { /* тихо: следующая проверка состояния подтянет */ }
+    await readSSE(res, onEv);
+  } catch { /* тихо: проверим статус ниже */ }
   finally {
+    // Соединение уже заменено другим (переподключение/смена чата) — не трогаем новое состояние
+    if (state.runToken !== token) return;
+    if (!terminal && !state.abortRequested) {
+      // Поток оборвался без финального события (сон/сеть/вкладка) — ход на сервере жив.
+      let st = null;
+      try { st = await api(`/api/chat/status?conversationId=${encodeURIComponent(convId)}`, { timeoutMs: 6000 }); } catch { /* ignore */ }
+      if (state.runToken !== token) return;
+      if (st?.stream?.active) {
+        state.liveAttach = null;
+        const retry = () => {
+          if (state.runToken !== token) return;
+          if (state.current?.id !== convId) return;
+          if (state.abortRequested) {
+            state.streaming = false;
+            state.abortRequested = false;
+            state.live = null;
+            state.liveStatus = null;
+            clearApprovals();
+            updateStreamingUI();
+            updateLiveStatusBar();
+            reloadCurrentConversation().catch(() => {});
+            return;
+          }
+          attachToRun(convId, st.stream).catch(() => {});
+        };
+        setTimeout(retry, 350);
+        return;
+      }
+    }
     const wasAborted = state.abortRequested;
     state.abortRequested = false;
-    const wasAttach = state.liveAttach?.convId === convId;
-    if (wasAttach) state.liveAttach = null;
+    state.liveAttach = null;
+    if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
+    if (draftRaf) { cancelAnimationFrame(draftRaf); draftRaf = null; }
+    if (liveRunRaf) { cancelAnimationFrame(liveRunRaf); liveRunRaf = null; }
     state.streaming = false;
     state.live = null;
     state.liveStatus = null;
@@ -1837,8 +2213,9 @@ async function sendSteer(textOverride) {
     autosizeInput();
     state.pendingAttachments = [];
     renderAttachments();
-    conv.messages.push({ id: 'local-x-' + uid(), role: 'user', kind: 'extra', content: text, createdAt: new Date().toISOString() });
-    renderMessages();
+    const m = { id: 'local-x-' + uid(), role: 'user', kind: 'extra', content: text, createdAt: new Date().toISOString() };
+    conv.messages.push(m);
+    appendExtraMessageToDom(m, false);
     scrollToBottom(false);
     toast('Дополнение передано — агент учтёт его на ближайшем шаге', 'ok', 2600);
   } catch (e) {
@@ -1947,6 +2324,7 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
   state.turnStartedAt = Date.now();
   state.abortRequested = false;
   state.pendingError = null;
+  const token = (state.runToken = (Number(state.runToken) || 0) + 1);
   const ctrl = new AbortController();
   state.abortController = ctrl;
   updateStreamingUI();
@@ -1955,6 +2333,11 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
 
   const convId = conv.id;
   const body = { conversationId: convId, model: state.currentModel, regenerate, continue: cont, content: text, images, attachments };
+  let terminal = false;
+  const onEv = (ev) => {
+    if (ev.type === 'done' || ev.type === 'error' || ev.type === 'aborted') terminal = true;
+    handleChatEvent(ev);
+  };
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (state.token) headers['X-Access-Token'] = state.token;
@@ -1967,7 +2350,7 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
       } catch { /* ignore */ }
       throw new Error(msg);
     }
-    await readSSE(res, handleChatEvent);
+    await readSSE(res, onEv);
   } catch (e) {
     if (!(e.name === 'AbortError' || state.abortRequested)) {
       if (state.backgroundDrop) {
@@ -1981,11 +2364,26 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
       }
     }
   } finally {
+    // Если за это время подключились заново или сменили чат — не затираем новое состояние
+    if (state.runToken !== token) return;
+    if (!terminal && !state.abortRequested) {
+      // Поток закрылся без финального события, но ход мог остаться на сервере
+      let st = null;
+      try { st = await api(`/api/chat/status?conversationId=${encodeURIComponent(convId)}`, { timeoutMs: 6000 }); } catch { /* ignore */ }
+      if (state.runToken !== token) return;
+      if (st?.stream?.active) {
+        state.abortController = null;
+        state.pendingError = null;
+        attachToRun(convId, st.stream).catch(() => {});
+        return;
+      }
+    }
     const wasAborted = state.abortRequested;
     state.streaming = false;
     state.abortController = null;
     state.abortRequested = false;
     state.live = null;
+    state.liveStatus = null;
     clearApprovals();
     updateStreamingUI();
     if (state.current?.id === convId) {
@@ -2001,12 +2399,9 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
         state.pendingError = null;
       }
       loadConversations().catch(() => {});
-      // Связь падала на секунды (сеть/сон вкладки): ход на сервере мог жить дальше —
-      // переподключаемся к нему вживую вместо «ответ пропал»
+      // Связь падала/вкладка спала, а ход на сервере мог жить дальше — переподключаемся
       if (state.networkPaused || state.backgroundDrop) {
-        state.networkPaused = false;
-        state.backgroundDrop = false;
-        checkRunningStream(convId).catch(() => {});
+        resumeAfterBackground();
       }
     }
     // Режим автономной работы — сервер пингует агента сам; клиент только показывает индикатор
@@ -2022,6 +2417,7 @@ function stopStream() {
   state.abortRequested = true;
   const id = state.current?.id;
   try { state.abortController?.abort(); } catch { /* ignore */ }
+  try { state.liveAttach?.abort?.(); } catch { /* ignore */ }
   if (id) api('/api/chat/stop', { method: 'POST', body: JSON.stringify({ conversationId: id }), timeoutMs: 5000 }).catch(() => {});
   clearApprovals();
 }
@@ -2482,7 +2878,12 @@ function switchPanelTab(tab) {
   $('#panel-terminal').classList.toggle('hidden', tab !== 'terminal');
   $('#panel-tools').classList.toggle('hidden', tab !== 'tools');
   if (tab === 'terminal') {
-    requestAnimationFrame(() => { initTerminal(); try { state.fit?.fit(); } catch { /* ignore */ } });
+    requestAnimationFrame(async () => {
+      await ensureXterm().catch(() => null);
+      initTerminal();
+      try { state.fit?.fit(); } catch { /* ignore */ }
+      flushTermPending(false);
+    });
   } else {
     renderToolsPanel();
   }
@@ -2560,6 +2961,27 @@ function populateTermSelect() {
   state.termSelected = sel.value;
 }
 
+let xtermLoading = null;
+function ensureXterm() {
+  if (typeof Terminal !== 'undefined' && typeof FitAddon !== 'undefined') return Promise.resolve();
+  if (!xtermLoading) {
+    xtermLoading = new Promise((resolve, reject) => {
+      const load = (src) => new Promise((ok, bad) => {
+        const sc = document.createElement('script');
+        sc.src = src;
+        sc.onload = () => ok();
+        sc.onerror = () => bad(new Error('Не удалось загрузить ' + src));
+        document.head.appendChild(sc);
+      });
+      load('/vendor/xterm.js')
+        .then(() => load('/vendor/xterm-addon-fit.js'))
+        .then(resolve)
+        .catch((e) => { xtermLoading = null; reject(e); });
+    });
+  }
+  return xtermLoading;
+}
+
 function initTerminal() {
   if (state.term) { try { state.fit?.fit(); } catch { /* ignore */ } return; }
   if (typeof Terminal === 'undefined' || typeof FitAddon === 'undefined') return;
@@ -2584,6 +3006,7 @@ function initTerminal() {
   term.open(el);
   state.term = term;
   state.fit = fit;
+  flushTermPending(false);
   term.onData((data) => {
     const ws = state.termWs;
     if (ws && ws.readyState === 1 && state.termConnected) {
@@ -2627,7 +3050,23 @@ function updateTermButton() {
   }
 }
 
-function disconnectTerminal(note, sendDisconnect = true) {
+function flushTermPending(onlyCheck = false) {
+  // Пока вкладка скрыта, вывод копится в памяти и не теряется: xterm внутри
+  // скрытой вкладки может не успевать отрисовывать. Покажем при возврате.
+  if (onlyCheck || document.hidden) return;
+  if (!state.term) return;
+  const pending = state.termPending || [];
+  if (!pending.length) return;
+  state.termPending = [];
+  try { state.term.write(pending.join('')); } catch { /* ignore */ }
+}
+
+function disconnectTerminal(note, sendDisconnect = true, { keepWanted = false } = {}) {
+  if (!keepWanted) {
+    state.termWanted = false;
+    if (state.termReconnectTimer) { clearTimeout(state.termReconnectTimer); state.termReconnectTimer = null; }
+    state.termReconnectTries = 0;
+  }
   const ws = state.termWs;
   state.termWs = null;
   state.termConnected = false;
@@ -2636,9 +3075,132 @@ function disconnectTerminal(note, sendDisconnect = true) {
     if (sendDisconnect) { try { ws.send(JSON.stringify({ type: 'disconnect' })); } catch { /* ignore */ } }
     try { ws.close(); } catch { /* ignore */ }
   }
+  if (!keepWanted) {
+    state.termSessionId = null;
+    state.termOffset = 0;
+    state.termPending = [];
+  }
   if (note) setTermStatus(note, 'warn');
   else if (note === '') setTermStatus('');
   if (state.term) { try { state.term.write('\r\n\x1b[2m[session closed]\x1b[0m\r\n'); } catch { /* ignore */ } }
+}
+
+function scheduleTermReconnect() {
+  if (!state.termWanted || state.termReconnectTimer || state.termWs) return;
+  if (state.termReconnectTries >= 6) {
+    state.termWanted = false;
+    state.termSessionId = null;
+    state.termOffset = 0;
+    setTermStatus('Соединение потеряно — нажмите «Подключить»', 'err');
+    updateTermButton();
+    return;
+  }
+  if (document.hidden) {
+    // Не крутим попытки в фоне: продолжим сразу после возврата в приложение
+    setTermStatus('Соединение потеряно — переподключимся при возврате', 'warn');
+    return;
+  }
+  const delay = Math.min(6000, Math.round(500 * Math.pow(1.6, state.termReconnectTries)));
+  state.termReconnectTries += 1;
+  setTermStatus('Соединение потеряно — переподключение…', 'warn');
+  state.termReconnectTimer = setTimeout(() => {
+    state.termReconnectTimer = null;
+    if (!state.termWanted || state.termWs) return;
+    if (document.hidden) { scheduleTermReconnect(); return; }
+    const id = $('#term-server')?.value || state.termServerId || state.termSelected;
+    if (!id) { state.termWanted = false; updateTermButton(); return; }
+    connectTerminal(id);
+  }, delay);
+}
+
+async function connectTerminal(id) {
+  await ensureXterm().catch(() => null);
+  initTerminal();
+  const term = state.term;
+  if (!term) { setTermStatus('Терминал недоступен', 'err'); return; }
+  try { state.fit?.fit(); } catch { /* ignore */ }
+  const base = (state.serverBase || location.origin).replace(/^http/i, 'ws');
+  const sid = state.termSessionId || '';
+  const url = `${base}/ws/ssh?id=${encodeURIComponent(id)}&cols=${term.cols || 100}&rows=${term.rows || 30}${state.token ? `&token=${encodeURIComponent(state.token)}` : ''}` +
+    (sid ? `&sessionId=${encodeURIComponent(sid)}&since=${Number(state.termOffset) || 0}` : '');
+  let ws;
+  try { ws = new WebSocket(url); } catch (e) {
+    setTermStatus('Ошибка: ' + e.message, 'err');
+    if (state.termWanted) scheduleTermReconnect();
+    return;
+  }
+  state.termWs = ws;
+  state.termConnected = false;
+  state.termDecoder = new TextDecoder('utf-8');
+  state.termServerId = id;
+  state.termSelected = id;
+  const sel = $('#term-server');
+  state.termServerName = (sel && sel.value === id ? sel.selectedOptions[0]?.textContent : '') || state.data?.sshServers?.find((s) => s.id === id)?.name || id;
+  setTermStatus('Подключение…', 'warn');
+  updateTermButton();
+  ws.onopen = () => { if (!state.termConnected) setTermStatus('Устанавливаем SSH-сессию…', 'warn'); };
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch { return; }
+    if (msg.type === 'status') {
+      if (msg.status === 'connected') {
+        state.termConnected = true;
+        state.termWanted = true;
+        state.termReconnectTries = 0;
+        if (msg.sessionId) state.termSessionId = msg.sessionId;
+        setTermStatus(`Подключено: ${state.termServerName}${msg.resumed ? ' · сессия восстановлена' : ''}`, 'ok');
+        updateTermButton();
+        flushTermPending(false);
+        try { term.focus(); } catch { /* ignore */ }
+      } else if (msg.status === 'error') {
+        state.termWanted = false;
+        if (state.termReconnectTimer) { clearTimeout(state.termReconnectTimer); state.termReconnectTimer = null; }
+        state.termSessionId = null;
+        state.termOffset = 0;
+        setTermStatus('Ошибка: ' + (msg.error || 'неизвестная ошибка'), 'err');
+        toast('SSH: ' + (msg.error || 'неизвестная ошибка'), 'err', 7000);
+        disconnectTerminal(null, false);
+      } else if (msg.status === 'disconnected') {
+        state.termWanted = false;
+        if (state.termReconnectTimer) { clearTimeout(state.termReconnectTimer); state.termReconnectTimer = null; }
+        state.termSessionId = null;
+        state.termOffset = 0;
+        disconnectTerminal('Сессия завершена', false);
+      } else if (msg.status === 'connecting') {
+        if (!state.termConnected) setTermStatus('Подключение…', 'warn');
+      }
+    } else if (msg.type === 'data' && msg.data) {
+      try {
+        const text = state.termDecoder.decode(b64decodeToBytes(msg.data), { stream: true });
+        if (typeof msg.seq === 'number') state.termOffset = msg.seq;
+        if (document.hidden || !state.term) {
+          state.termPending.push(text);
+          if (state.termPending.length > 4000) state.termPending.splice(0, state.termPending.length - 4000);
+        } else {
+          try { state.term.write(text); } catch { state.termPending.push(text); }
+        }
+        state.stickBottom = true;
+      } catch { /* ignore */ }
+    }
+  };
+  ws.onclose = () => {
+    if (state.termWs !== ws) return;
+    const wasConnected = state.termConnected;
+    state.termWs = null;
+    state.termConnected = false;
+    updateTermButton();
+    if (state.termWanted) {
+      scheduleTermReconnect();
+    } else if (wasConnected) {
+      setTermStatus('Соединение закрыто', 'warn');
+    }
+  };
+  ws.onerror = () => {
+    if (state.termWs === ws) {
+      if (state.termWanted) setTermStatus('Соединение потеряно — переподключение…', 'warn');
+      else setTermStatus('Ошибка соединения с сервером Astral', 'err');
+    }
+  };
 }
 
 function termToggleConnect() {
@@ -2650,60 +3212,14 @@ function termToggleConnect() {
     openSettings('ssh');
     return;
   }
-  initTerminal();
-  const term = state.term;
-  if (!term) { setTermStatus('Терминал недоступен', 'err'); return; }
-  try { state.fit.fit(); } catch { /* ignore */ }
-  const base = (state.serverBase || location.origin).replace(/^http/i, 'ws');
-  const url = `${base}/ws/ssh?id=${encodeURIComponent(id)}&cols=${term.cols || 100}&rows=${term.rows || 30}${state.token ? `&token=${encodeURIComponent(state.token)}` : ''}`;
-  let ws;
-  try { ws = new WebSocket(url); } catch (e) { setTermStatus('Ошибка: ' + e.message, 'err'); return; }
-  state.termWs = ws;
-  state.termConnected = false;
-  state.termDecoder = new TextDecoder('utf-8');
-  state.termServerId = id;
-  state.termSelected = id;
-  state.termServerName = sel.selectedOptions[0]?.textContent || state.data?.sshServers?.find((s) => s.id === id)?.name || id;
-  setTermStatus('Подключение…', 'warn');
-  updateTermButton();
-  ws.onopen = () => setTermStatus('Устанавливаем SSH-сессию…', 'warn');
-  ws.onmessage = (e) => {
-    let msg;
-    try { msg = JSON.parse(e.data); } catch { return; }
-    if (msg.type === 'status') {
-      if (msg.status === 'connected') {
-        state.termConnected = true;
-        setTermStatus(`Подключено: ${state.termServerName}`, 'ok');
-        updateTermButton();
-        term.focus();
-      } else if (msg.status === 'error') {
-        setTermStatus('Ошибка: ' + (msg.error || 'неизвестная ошибка'), 'err');
-        toast('SSH: ' + (msg.error || 'неизвестная ошибка'), 'err', 7000);
-        disconnectTerminal(null, false);
-      } else if (msg.status === 'disconnected') {
-        disconnectTerminal('Сессия завершена', false);
-      } else if (msg.status === 'connecting') {
-        setTermStatus('Подключение…', 'warn');
-      }
-    } else if (msg.type === 'data' && msg.data) {
-      try {
-        term.write(state.termDecoder.decode(b64decodeToBytes(msg.data), { stream: true }));
-        state.stickBottom = true;
-      } catch { /* ignore */ }
-    }
-  };
-  ws.onclose = () => {
-    if (state.termWs === ws) {
-      const wasConnected = state.termConnected;
-      state.termWs = null;
-      state.termConnected = false;
-      updateTermButton();
-      if (wasConnected) setTermStatus('Соединение закрыто', 'warn');
-    }
-  };
-  ws.onerror = () => {
-    if (state.termWs === ws) setTermStatus('Ошибка соединения с сервером Astral', 'err');
-  };
+  if (state.termReconnectTimer) { clearTimeout(state.termReconnectTimer); state.termReconnectTimer = null; }
+  state.termReconnectTries = 0;
+  state.termWanted = true;
+  // Ручное подключение начинает новую сессию
+  state.termSessionId = null;
+  state.termOffset = 0;
+  state.termPending = [];
+  connectTerminal(id);
 }
 
 function openTerminalFor(serverId) {
@@ -2713,10 +3229,15 @@ function openTerminalFor(serverId) {
   const sel = $('#term-server');
   if (sel) sel.value = serverId;
   state.termSelected = serverId;
-  requestAnimationFrame(() => {
+  requestAnimationFrame(async () => {
+    await ensureXterm().catch(() => null);
     initTerminal();
     try { state.fit?.fit(); } catch { /* ignore */ }
-    if (!state.termWs) termToggleConnect();
+    flushTermPending(false);
+    if (!state.termWs) {
+      if (state.termWanted && state.termServerId === serverId) scheduleTermReconnect();
+      else termToggleConnect();
+    }
   });
 }
 
@@ -3838,8 +4359,14 @@ function toggleToolCard(el) {
   if (!card) return;
   const willOpen = !card.classList.contains('open');
   card.classList.toggle('open', willOpen);
-  if (willOpen) { state.ui.openTools.add(id); state.ui.closedTools.delete(id); }
-  else { state.ui.openTools.delete(id); state.ui.closedTools.add(id); }
+  if (willOpen) {
+    const det = card.querySelector('.tool-details');
+    if (det && !det.firstElementChild) {
+      const html = state.toolStore.get(id);
+      if (html) det.innerHTML = html;
+    }
+    state.ui.openTools.add(id); state.ui.closedTools.delete(id);
+  } else { state.ui.openTools.delete(id); state.ui.closedTools.add(id); }
 }
 
 async function handleAction(action, el, e) {
@@ -3870,6 +4397,21 @@ async function handleAction(action, el, e) {
     case 'continue-msg': sendMessage(null, { cont: true }); break;
     case 'del-msg': deleteMessage(Number(el.dataset.index)); break;
     case 'toggle-tool': toggleToolCard(el); break;
+    case 'load-earlier': loadEarlierMessages(); break;
+    case 'more-msg': {
+      const key = el.dataset.msgKey;
+      if (!key) break;
+      state.ui.msgChunks.set(key, (Number(state.ui.msgChunks.get(key)) || 1) + 1);
+      updateLongMsgDom(key);
+      break;
+    }
+    case 'all-msg': {
+      const key = el.dataset.msgKey;
+      if (!key) break;
+      state.ui.msgFull.add(key);
+      updateLongMsgDom(key);
+      break;
+    }
     case 'select-model': chooseModel(el.dataset.provider, el.dataset.model); break;
     case 'open-model-settings': closePopover(); openSettings('providers'); break;
     case 'refresh-all-models': refreshAllModels(el); break;
@@ -4179,10 +4721,30 @@ function bindEvents() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       state.backgroundDrop = true;
+      flushTermPending(true);
       return;
+    }
+    flushTermPending(false);
+    if (state.termWanted) {
+      const tws = state.termWs;
+      if (tws && tws.readyState >= 2) {
+        // Сокет умер, пока приложение было свёрнуто — переподключаемся к той же сессии
+        state.termWs = null;
+        state.termConnected = false;
+        updateTermButton();
+        const idx = state.termServerId || state.termSelected;
+        if (idx && document.visibilityState !== 'hidden') {
+          state.termReconnectTimer = setTimeout(() => {
+            state.termReconnectTimer = null;
+            if (state.termWanted && !state.termWs) connectTerminal(idx);
+          }, 200);
+        }
+      } else if (!tws) scheduleTermReconnect();
     }
     resumeAfterBackground();
   });
+  window.addEventListener('online', () => resumeAfterBackground());
+  window.addEventListener('pageshow', () => resumeAfterBackground());
 
   // Клавиатура
   document.addEventListener('keydown', (e) => {

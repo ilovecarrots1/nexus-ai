@@ -34,16 +34,118 @@ function setLive(conversationId, data) {
   emit(conversationId, { type: 'live', live: cur });
 }
 
+/** Снимок состояния хода для переподключения: не зависит от того, сколько
+ *  событий вытеснил кольцевой буфер (длинные ответы легко превышают лимит). */
+function emptySnapDraft(model = null) {
+  return { content: '', reasoning: '', toolCalls: [], streaming: true, model, createdAt: new Date().toISOString() };
+}
+function applySnapshotEvent(buf, obj) {
+  if (!buf) return;
+  const snap = buf.snap || (buf.snap = {
+    startedAt: Date.now(), segments: [], draft: emptySnapDraft(), extras: [], title: null, live: null,
+  });
+  const allTools = () => {
+    const out = [];
+    for (const s of snap.segments || []) out.push(...(s.toolCalls || []));
+    if (snap.draft) out.push(...(snap.draft.toolCalls || []));
+    return out;
+  };
+  switch (obj.type) {
+    case 'start':
+      snap.startedAt = buf.startedAt || Date.now();
+      snap.segments = [];
+      snap.extras = [];
+      snap.title = null;
+      snap.live = null;
+      snap.draft = emptySnapDraft(obj.model || null);
+      break;
+    case 'title': snap.title = obj.title || snap.title; break;
+    case 'step': {
+      const d = snap.draft;
+      if (d && (d.content || d.reasoning || (d.toolCalls || []).length)) {
+        d.streaming = false;
+        snap.segments.push(d);
+      }
+      snap.draft = emptySnapDraft(d?.model || snap.draft?.model || null);
+      break;
+    }
+    case 'delta':
+      if (!snap.draft) snap.draft = emptySnapDraft();
+      snap.draft.content += obj.text || '';
+      break;
+    case 'reasoning':
+      if (!snap.draft) snap.draft = emptySnapDraft();
+      snap.draft.reasoning += obj.text || '';
+      break;
+    case 'tool_call':
+      if (!snap.draft) snap.draft = emptySnapDraft();
+      snap.draft.toolCalls.push({
+        id: obj.toolCallId, name: obj.name, title: obj.title, source: obj.source,
+        arguments: obj.arguments, status: 'pending', requiresApproval: Boolean(obj.requiresApproval),
+      });
+      break;
+    case 'approval_request': {
+      const tc = allTools().find((t) => t.id === obj.toolCallId);
+      if (tc) { tc.status = 'awaiting'; tc.approvalId = obj.approvalId; tc.description = obj.description; }
+      break;
+    }
+    case 'approval_resolved': {
+      const tc = allTools().find((t) => t.id === obj.toolCallId);
+      if (tc && obj.decision) tc.decision = obj.decision;
+      break;
+    }
+    case 'tool_running': {
+      const tc = allTools().find((t) => t.id === obj.toolCallId);
+      if (tc) tc.status = 'running';
+      break;
+    }
+    case 'tool_result': {
+      const tc = allTools().find((t) => t.id === obj.toolCallId);
+      if (tc) {
+        tc.status = obj.status || (obj.isError ? 'error' : 'ok');
+        tc.result = obj.content;
+        tc.isError = Boolean(obj.isError);
+        tc.durationMs = obj.durationMs;
+      }
+      break;
+    }
+    case 'extra':
+      if (obj.message) snap.extras.push(obj.message);
+      break;
+    case 'live':
+      snap.live = obj.live || snap.live;
+      break;
+    default: break;
+  }
+}
+
 /** Событие хода: в буфер (для переподключения) и всем подписчикам (клиенты, автономка). */
 function emit(convId, obj) {
   const buf = eventBuffer.get(convId);
   if (buf) {
     buf.seq += 1;
     obj.seq = buf.seq;
+    applySnapshotEvent(buf, obj);
     buf.events.push(obj);
     if (buf.events.length > EVENT_BUFFER_LIMIT) buf.events.shift();
   }
   for (const cb of subscribers.get(convId) || []) { try { cb(obj); } catch { /* ignore */ } }
+}
+
+/** Полный снимок идущего хода (сегменты, черновик, инструменты, статус). */
+export function getStreamSnapshot(conversationId) {
+  const buf = eventBuffer.get(conversationId);
+  if (!buf || !buf.snap) return null;
+  const snap = buf.snap;
+  return {
+    seq: buf.seq,
+    startedAt: snap.startedAt,
+    segments: snap.segments,
+    draft: snap.draft,
+    extras: snap.extras || [],
+    title: snap.title || null,
+    live: snap.live || streamState.live.get(conversationId) || null,
+  };
 }
 
 export function getStreamInfo(conversationId) {
@@ -56,6 +158,7 @@ export function getStreamInfo(conversationId) {
     kind: a.kind === 'autowork' ? 'autowork' : 'ui',
     live: streamState.live.get(conversationId) || null,
     lastSeq: buf ? buf.seq : 0,
+    oldestSeq: buf && buf.events.length ? buf.events[0].seq : (buf ? buf.seq + 1 : 1),
   };
 }
 
@@ -333,7 +436,7 @@ export async function handleChat(req, res, deps, body) {
   activeStreams.set(conv.id, stream);
   const signal = stream.controller.signal;
   // Буфер событий этого хода: переподключившийся клиент догоняет всё, что пропустил
-  eventBuffer.set(conv.id, { events: [], seq: 0 });
+  eventBuffer.set(conv.id, { events: [], seq: 0, snap: null, startedAt: stream.startedAt });
   // Канал этого клиента — один из подписчиков хода
   const unsubscribe = subscribeStream(conv.id, { onEvent: writeSse });
   // Отключение клиента НЕ отменяет ход: генерация живёт на сервере. Отменить можно только /chat/stop.

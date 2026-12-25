@@ -8,7 +8,7 @@ import {
 import * as store from './store.js';
 import * as providers from './providers.js';
 import * as ssh from './ssh.js';
-import { handleChat, resolveApproval, stopChat, getStreamInfo, subscribeStream, addStreamExtra } from './chat.js';
+import { handleChat, resolveApproval, stopChat, getStreamInfo, getStreamSnapshot, subscribeStream, addStreamExtra } from './chat.js';
 import { startAutowork, stopAutowork, getAutoworkStatus } from './autowork.js';
 import { buildRegistry } from './tools.js';
 import { listOpenCodeSessions, readOpenCodeSession } from './opencode.js';
@@ -533,11 +533,21 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
       if (res.writableEnded || res.destroyed) return;
       try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { /* ignore */ }
     };
-    if (!getStreamInfo(convId)) { write({ type: 'idle' }); try { res.end(); } catch { /* ignore */ } return; }
+    const info = getStreamInfo(convId);
+    if (!info) { write({ type: 'idle' }); try { res.end(); } catch { /* ignore */ } return; }
+    // Если клиент подключается с начала или буфер уже вытеснил часть событий —
+    // отдаём полный снимок хода и слушаем только новые события. Иначе догоняем по seq.
+    let fromSeq = afterSeq;
+    const oldest = Number(info.oldestSeq) || 1;
+    if (!afterSeq || afterSeq < oldest - 1) {
+      const snapshot = getStreamSnapshot(convId);
+      if (snapshot) write({ type: 'snapshot', snapshot });
+      fromSeq = Number(info.lastSeq) || 0;
+    }
     let ended = false;
     const end = () => { if (ended) return; ended = true; try { res.end(); } catch { /* ignore */ } };
     const unsub = subscribeStream(convId, {
-      afterSeq,
+      afterSeq: fromSeq,
       onEvent: (ev) => {
         write(ev);
         if (ev.type === 'done' || ev.type === 'error' || ev.type === 'aborted') {
