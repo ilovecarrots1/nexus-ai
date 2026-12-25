@@ -136,7 +136,6 @@ export function startAutowork(deps, { conversationId, until, prompt }) {
   if (!conv) return { error: 'Диалог не найден' };
   until = Number(until);
   if (!Number.isFinite(until) || until <= Date.now() + 30e3) return { error: 'Укажите время в будущем' };
-  if (until - Date.now() > 12 * 3600e3) until = Date.now() + 12 * 3600e3; // предохранитель: максимум 12 часов
   if (!conv.model?.providerId || !conv.model?.modelId) return { error: 'В чате не выбрана модель' };
 
   stopAutowork();

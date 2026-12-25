@@ -447,7 +447,6 @@ export async function handleChat(req, res, deps, body) {
 
   send({ type: 'start', conversationId: conv.id, model: modelInfo, userMessage: conv.messages[conv.messages.length - 1] });
 
-  const maxSteps = Math.max(1, Math.min(Number(settings.maxToolSteps) || 12, 30));
   const options = {
     temperature: body.options?.temperature ?? conv.temperature ?? settings.temperature,
     topP: body.options?.topP,
@@ -465,7 +464,8 @@ export async function handleChat(req, res, deps, body) {
   const llmMessages = () => (compact ? [compact.summaryMsg, ...conv.messages.slice(compact.keepFrom)] : conv.messages);
 
   try {
-    for (let step = 1; step <= maxSteps; step++) {
+    // Без лимита шагов: агент работает, пока модель сама не закончит или пользователь не нажмёт «Стоп»
+    for (let step = 1; ; step++) {
       if (stream.aborted) break;
       // Пользователь дописал задачу прямо во время работы — модель увидит
       // дополнение на этом шаге (как «steer» в OpenCode)
@@ -669,17 +669,6 @@ export async function handleChat(req, res, deps, body) {
         if (stream.aborted) break;
       }
       // следующий шаг цикла — модель увидит результаты инструментов
-    }
-
-    if (!stream.aborted) {
-      const msg = {
-        id: uid(), role: 'assistant', content: '', error: `Достигнут лимит шагов агента (${maxSteps}). Увеличьте лимит в настройках или уточните задачу.`,
-        model: modelInfo, createdAt: new Date().toISOString(), toolCalls: [],
-      };
-      conv.messages.push(msg);
-      saveConversation(conv);
-      setLive(conv.id, { status: 'error', detail: msg.error.slice(0, 120), since: Date.now() });
-      send({ type: 'error', message: msg.error });
     }
   } finally {
     // Дополнения, не успевшие дойти до модели (ход закончился раньше), сохраняем в

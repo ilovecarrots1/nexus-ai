@@ -4101,7 +4101,6 @@ function generalHtml() {
     <label class="checkbox-row"><input type="checkbox" id="gf-autoApprove" ${s.autoApproveTools ? 'checked' : ''}> Авто-подтверждение инструментов по умолчанию <span class="muted">(можно переопределить для каждого чата)</span></label>
     <label class="checkbox-row"><input type="checkbox" id="gf-showReasoning" ${s.showReasoning !== false ? 'checked' : ''}> Показывать размышления моделей</label>
     <div class="field-row">
-      <label class="field" style="flex:0 0 200px"><span>Максимум шагов агента</span><input id="gf-maxToolSteps" type="number" min="1" max="30" value="${esc(s.maxToolSteps ?? 12)}"><span class="field-hint">Сколько раз модель может вызвать инструменты за один ответ (1–30).</span></label>
       <label class="field"><span>Системный промпт по умолчанию</span><textarea id="gf-defaultSystemPrompt" rows="3" placeholder="Например: Ты — полезный ассистент. Отвечай кратко и по делу.">${esc(s.defaultSystemPrompt || '')}</textarea></label>
     </div>
     <div class="form-section-title">Контекст и память</div>
@@ -4153,7 +4152,6 @@ async function saveGeneral() {
     sendOnEnter: g('gf-sendOnEnter')?.value !== 'false',
     autoApproveTools: Boolean(g('gf-autoApprove')?.checked),
     showReasoning: Boolean(g('gf-showReasoning')?.checked),
-    maxToolSteps: Math.min(30, Math.max(1, Number(g('gf-maxToolSteps')?.value) || 12)),
     autoCompact: g('gf-autoCompact')?.checked !== false,
     contextWindow: Math.max(2000, Math.round(Number(g('gf-contextWindow')?.value) || 32000)),
     webSearch: {

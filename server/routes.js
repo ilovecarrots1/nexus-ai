@@ -60,7 +60,7 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     const b = req.body || {};
     const s = cfg.settings;
     const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration', 'autoCompact'];
-    const numKeys = ['maxToolSteps', 'temperature', 'maxTokens', 'contextWindow'];
+    const numKeys = ['temperature', 'maxTokens', 'contextWindow'];
     for (const k of boolKeys) if (b[k] !== undefined) s[k] = Boolean(b[k]);
     for (const k of numKeys) if (b[k] !== undefined && !Number.isNaN(Number(b[k]))) s[k] = Number(b[k]);
     if (b.webSearch && typeof b.webSearch === 'object') {

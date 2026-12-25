@@ -26,7 +26,6 @@ function defaultConfig() {
       theme: 'dark',
       language: 'ru',
       autoApproveTools: false,
-      maxToolSteps: 12,
       autoCompact: true,
       contextWindow: 32000,
       webSearch: { provider: 'auto', searxngUrl: '', braveApiKey: '' },
@@ -111,6 +110,11 @@ export function loadConfig() {
   } else {
     config = defaultConfig();
     saveConfig();
+  }
+  // Лимит шагов агента убран: чистим устаревший ключ из старых конфигов
+  if (config.settings && 'maxToolSteps' in config.settings) {
+    delete config.settings.maxToolSteps;
+    try { saveConfig(); } catch { /* ignore */ }
   }
   // Сеяние базовых агентов для существующих конфигов (массив уже есть, но пустой)
   const def = defaultConfig();
