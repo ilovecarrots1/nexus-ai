@@ -3,7 +3,7 @@ import { getConversation, saveConversation, saveConversationDeferred } from './s
 import { uid, saveConfig } from './config.js';
 import { streamChat } from './providers.js';
 import { buildRegistry, toolsForLLM } from './tools.js';
-import { stripControlChars, sanitizeDeep } from './sanitize.js';
+import { stripControlChars, sanitizeDeep, looksLikeLanguageCollapse } from './sanitize.js';
 import { pushNotification } from './notify.js';
 import { recordModelCall } from './metrics.js';
 
@@ -288,6 +288,7 @@ function buildSystemPrompt(conv, settings, hasTools, cfg) {
     parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты, веб-поиск (web_search), чтение веб-страниц (web_fetch), управление Android-устройством пользователя (device_info, device_exec — при наличии моста), долговременная память (memory_list, memory_save, memory_delete) и поиск по истории чатов (chat_search). Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
   }
   parts.push('Ты можешь оформлять схемы, диаграммы и цепочки мыслей кодовыми блоками ```mermaid (flowchart, sequenceDiagram, mindmap, gantt, timeline, classDiagram, stateDiagram) — они отобразятся пользователю как графика. Используй их для планов, структуры, цепочек «мысль → нить → мысль» и итогов работы.');
+  parts.push('Размышляй и пиши ответ на одном языке — языке пользователя. Не смешивай алфавиты и не вставляй случайные символы других письменностей; если заметил сбой речи — коротко переформулируй мысль.');
   return parts.join('\n\n');
 }
 
@@ -498,7 +499,18 @@ export async function handleChat(req, res, deps, body) {
     compact = await maybeCompactContext({ conv, settings, provider, modelId, options, signal });
     if (compact) send({ type: 'notice', text: `Контекст сжат: ${compact.removedCount} старых сообщений заменены резюме — история в чате сохранена полностью` });
   } catch { /* ignore */ }
-  const llmMessages = () => (compact ? [compact.summaryMsg, ...conv.messages.slice(compact.keepFrom)] : conv.messages);
+  // История для модели: не отправляем обратно «языковой психоз» (рассыпавшийся текст),
+  // иначе он отравляет следующие ходы и модель продолжает генерировать мусор.
+  const llmMessages = () => {
+    const base = compact ? [compact.summaryMsg, ...conv.messages.slice(compact.keepFrom)] : conv.messages;
+    return base.map((m) => {
+      if (!m || m.role !== 'assistant') return m;
+      const badContent = typeof m.content === 'string' && looksLikeLanguageCollapse(m.content);
+      const badReasoning = typeof m.reasoning === 'string' && looksLikeLanguageCollapse(m.reasoning);
+      if (!badContent && !badReasoning) return m;
+      return { ...m, content: badContent ? '' : m.content, reasoning: '' };
+    });
+  };
 
   try {
     // Без лимита шагов: агент работает, пока модель сама не закончит или пользователь не нажмёт «Стоп»
@@ -562,6 +574,8 @@ export async function handleChat(req, res, deps, body) {
         let attemptAbortReason = null;
         let toolChars = 0;
         let reasoningChars = 0;
+        let langReasoningChecked = 0;
+        let langContentChecked = 0;
         const attemptCtrl = new AbortController();
         let wd = null;
         const onOuterAbort = () => { try { attemptCtrl.abort(); } catch { /* ignore */ } };
@@ -592,14 +606,24 @@ export async function handleChat(req, res, deps, body) {
             else if (ev.type === 'text') {
               const delta = stripControlChars(ev.delta || '');
               if (!delta) continue;
+              const nextContent = assistant.content + delta;
+              if (nextContent.length >= 150 && nextContent.length - langContentChecked >= 80) {
+                langContentChecked = nextContent.length;
+                if (looksLikeLanguageCollapse(nextContent.slice(-6000))) { abortAttempt('language_collapse'); break; }
+              }
               if (!announcedWriting) { announcedWriting = true; setLive(conv.id, { status: 'writing', step, detail: 'пишет ответ', since: Date.now() }); }
-              assistant.content += delta;
+              assistant.content = nextContent;
               send({ type: 'delta', text: delta });
             } else if (ev.type === 'reasoning') {
               const delta = stripControlChars(ev.delta || '');
               if (!delta) continue;
+              const nextReasoning = assistant.reasoning + delta;
+              if (nextReasoning.length >= 150 && nextReasoning.length - langReasoningChecked >= 80) {
+                langReasoningChecked = nextReasoning.length;
+                if (looksLikeLanguageCollapse(nextReasoning.slice(-6000))) { abortAttempt('language_collapse'); break; }
+              }
               reasoningChars += delta.length;
-              assistant.reasoning += delta;
+              assistant.reasoning = nextReasoning;
               send({ type: 'reasoning', text: delta });
               if (!assistant.content && toolAcc.size === 0 && reasoningChars > reasoningMaxChars) abortAttempt('reasoning_limit');
             } else if (ev.type === 'tool_call_delta') {
@@ -631,7 +655,12 @@ export async function handleChat(req, res, deps, body) {
 
         if (stream.aborted || attemptAbortReason === 'user_stop') break;
 
-        if (attemptAbortReason === 'reasoning_timeout' || attemptAbortReason === 'reasoning_limit') {
+        if (attemptAbortReason === 'language_collapse') {
+          stepError = new Error('Модель сбилась на смесь языков — черновик отброшен');
+          stepError.code = 'LANGUAGE_COLLAPSE';
+          stepError.retryable = true;
+          stepError.languageCollapse = true;
+        } else if (attemptAbortReason === 'reasoning_timeout' || attemptAbortReason === 'reasoning_limit') {
           stepError = new Error(attemptAbortReason === 'reasoning_limit'
             ? `Модель превысила лимит размышлений (${Math.round(reasoningChars / 1000)} тыс. символов) без ответа`
             : `Модель слишком долго размышляла (${Math.round((Date.now() - attemptStartedAt) / 1000)} с) без ответа — попытка прервана`);
@@ -670,6 +699,9 @@ export async function handleChat(req, res, deps, body) {
       }
 
       if (stream.aborted) {
+        // Не сохраняем «языковой психоз», даже если пользователь остановил ход в момент сбоя
+        if (typeof assistant.content === 'string' && looksLikeLanguageCollapse(assistant.content)) assistant.content = '';
+        if (typeof assistant.reasoning === 'string' && looksLikeLanguageCollapse(assistant.reasoning)) assistant.reasoning = '';
         // Сохраняем частичный ответ, если он есть
         if (assistant.content || assistant.reasoning) {
           assistant.aborted = true;
@@ -684,6 +716,13 @@ export async function handleChat(req, res, deps, body) {
 
       if (stepError) {
         const message = stepError?.message || String(stepError);
+        if (stepError.languageCollapse) {
+          // Черновик со сбоем языка не показываем и не сохраняем
+          assistant.content = '';
+          assistant.reasoning = '';
+          delete assistant.toolCalls;
+          assistant.languageCollapsed = true;
+        }
         assistant.error = message;
         conv.messages.push(assistant);
         saveConversation(conv);
