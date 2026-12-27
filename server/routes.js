@@ -8,6 +8,10 @@ import {
 import * as store from './store.js';
 import * as providers from './providers.js';
 import * as ssh from './ssh.js';
+import * as notify from './notify.js';
+import * as device from './device.js';
+import * as metrics from './metrics.js';
+import { stripControlChars } from './sanitize.js';
 import { handleChat, resolveApproval, stopChat, getStreamInfo, getStreamSnapshot, subscribeStream, addStreamExtra } from './chat.js';
 import { startAutowork, stopAutowork, getAutoworkStatus } from './autowork.js';
 import { buildRegistry } from './tools.js';
@@ -29,6 +33,7 @@ function applyMcpEnv(existing, incoming) {
 export function createRoutes({ mcp, plugins, workspaceDir }) {
   const r = express.Router();
   const deps = { getConfig, mcp, plugins, workspaceDir };
+  const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '';
 
   r.get('/health', (req, res) => {
     res.json({ ok: true, name: 'Astral AI', version: '1.0.0', authRequired: Boolean(process.env.NEXUS_ACCESS_TOKEN || getConfig().settings.accessToken) });
@@ -59,7 +64,7 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     const cfg = getConfig();
     const b = req.body || {};
     const s = cfg.settings;
-    const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration', 'autoCompact'];
+    const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration', 'autoCompact', 'deviceControlEnabled', 'memoryEnabled'];
     const numKeys = ['temperature', 'maxTokens', 'contextWindow'];
     for (const k of boolKeys) if (b[k] !== undefined) s[k] = Boolean(b[k]);
     for (const k of numKeys) if (b[k] !== undefined && !Number.isNaN(Number(b[k]))) s[k] = Number(b[k]);
@@ -77,6 +82,44 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     }
     if (b.theme === 'dark' || b.theme === 'light') s.theme = b.theme;
     if (b.defaultSystemPrompt !== undefined) s.defaultSystemPrompt = String(b.defaultSystemPrompt ?? '');
+    if (b.streaming && typeof b.streaming === 'object') {
+      const cur = s.streaming || {};
+      s.streaming = { ...cur };
+      const clampNum = (key, min, max) => {
+        if (b.streaming[key] === undefined) return;
+        const n = Number(b.streaming[key]);
+        if (Number.isFinite(n)) s.streaming[key] = Math.max(min, Math.min(max, Math.round(n)));
+      };
+      clampNum('connectTimeoutSec', 5, 300);
+      clampNum('idleTimeoutSec', 10, 600);
+      clampNum('reasoningMaxChars', 10000, 1000000);
+      clampNum('reasoningTimeoutSec', 30, 1800);
+      if (b.streaming.retryOnce !== undefined) s.streaming.retryOnce = Boolean(b.streaming.retryOnce);
+      if (b.streaming.fallback !== undefined) {
+        const f = b.streaming.fallback;
+        if (!f || !f.providerId || !f.modelId) s.streaming.fallback = null;
+        else {
+          const pid = String(f.providerId).slice(0, 80);
+          const mid = String(f.modelId).slice(0, 200);
+          const prov = (cfg.providers || []).find((p) => p.id === pid);
+          s.streaming.fallback = prov ? { providerId: pid, modelId: mid } : cur.fallback || null;
+        }
+      }
+    }
+    if (b.notifications && typeof b.notifications === 'object') {
+      const cur = s.notifications || {};
+      const n = b.notifications;
+      s.notifications = { ...cur, events: { ...(cur.events || {}) } };
+      if (n.enabled !== undefined) s.notifications.enabled = Boolean(n.enabled);
+      if (['chime', 'system', 'none'].includes(n.sound)) s.notifications.sound = n.sound;
+      if (n.notifyWhenOpen !== undefined) s.notifications.notifyWhenOpen = Boolean(n.notifyWhenOpen);
+      if (n.hideText !== undefined) s.notifications.hideText = Boolean(n.hideText);
+      if (n.events && typeof n.events === 'object') {
+        for (const k of ['answer', 'error', 'approval', 'autowork']) {
+          if (n.events[k] !== undefined) s.notifications.events[k] = Boolean(n.events[k]);
+        }
+      }
+    }
     if (b.accessToken !== undefined) {
       if (b.accessToken === CLEAR) s.accessToken = '';
       else if (typeof b.accessToken === 'string' && b.accessToken.trim()) s.accessToken = b.accessToken.trim();
@@ -402,6 +445,13 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     res.json({ conversation: conv });
   }));
 
+  r.get('/conversations/search', wrap(async (req, res) => {
+    const q = String(req.query?.q || '').trim();
+    const limit = Math.max(1, Math.min(60, Number(req.query?.limit) || 30));
+    if (!q) return res.json({ results: [], query: '' });
+    res.json({ results: store.searchConversations(q, { limit }), query: q });
+  }));
+
   r.get('/conversations/:id', wrap(async (req, res) => {
     const conv = store.getConversation(req.params.id);
     if (!conv) return res.status(404).json({ error: 'Диалог не найден' });
@@ -557,6 +607,128 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
       },
     });
     res.on('close', () => { unsub(); end(); });
+  });
+
+  // ----- Уведомления (для браузера, APK foreground-service и автономной работы) -----
+  r.get('/notifications', (req, res) => {
+    const since = Math.max(0, Number(req.query?.since) || 0);
+    const limit = Math.max(1, Math.min(100, Number(req.query?.limit) || 50));
+    res.json({
+      seq: notify.getSeq(),
+      items: notify.listSince(since, limit),
+      autowork: getAutoworkStatus(),
+    });
+  });
+  r.get('/notifications/recent', (req, res) => {
+    res.json({ seq: notify.getSeq(), items: notify.listRecent(Number(req.query?.limit) || 20) });
+  });
+  r.post('/notifications/clear', (req, res) => {
+    res.json(notify.clearNotifications());
+  });
+
+  // ----- Мост управления Android-устройством (APK foreground-service) -----
+  r.get('/device/state', (req, res) => {
+    res.json({ ...device.getState(), enabled: getConfig().settings.deviceControlEnabled !== false });
+  });
+
+  r.post('/device/register', (req, res) => {
+    const b = req.body || {};
+    const info = { ...b, root: typeof b.root === 'boolean' ? b.root : (b.root === 'true' ? true : b.root === 'false' ? false : b.root) };
+    const d = device.registerDevice(info, clientIp(req));
+    res.json({ ok: true, device: d });
+  });
+
+  r.post('/device/poll', wrap(async (req, res) => {
+    const b = req.body || {};
+    const deviceId = String(b.deviceId || '').trim();
+    if (!deviceId) return res.status(400).json({ error: 'Укажите deviceId' });
+    const ctrl = new AbortController();
+    let done = false;
+    const onClose = () => { if (!done) { done = true; try { ctrl.abort(); } catch { /* ignore */ } } };
+    res.on('close', onClose);
+    try {
+      const waitMs = Math.max(1000, Math.min(30000, Number(b.waitMs) || 15000));
+      const cmd = await device.waitForCommand(deviceId, {
+        waitMs,
+        fallback: { ...(b.info || {}), name: b.name || b.info?.name, model: b.model || b.info?.model, manufacturer: b.manufacturer || b.info?.manufacturer, android: b.android || b.info?.android, sdk: b.sdk || b.info?.sdk, root: b.root !== undefined ? b.root : b.info?.root },
+        ip: clientIp(req),
+        signal: ctrl.signal,
+      });
+      done = true;
+      res.json({ ok: true, command: cmd || null });
+    } finally {
+      res.removeListener?.('close', onClose);
+    }
+  }));
+
+  r.post('/device/result', (req, res) => {
+    const out = device.receiveResult(req.body || {});
+    res.status(out.ok ? 200 : 400).json(out);
+  });
+
+  r.post('/device/exec', wrap(async (req, res) => {
+    if (getConfig().settings.deviceControlEnabled === false) {
+      return res.status(403).json({ error: 'Управление Android-устройством отключено в настройках' });
+    }
+    const b = req.body || {};
+    const timeoutSec = Math.max(1, Math.min(300, Number(b.timeoutSec) || 30));
+    let cmd;
+    try {
+      cmd = device.enqueueCommand({
+        deviceId: b.deviceId || null,
+        command: String(b.command || ''),
+        root: b.root !== false,
+        timeoutSec,
+        source: b.source === 'api' ? 'api' : 'ui',
+      });
+    } catch (e) {
+      return res.status(400).json({ error: e.message || String(e) });
+    }
+    if (b.wait === false) return res.json({ ok: true, command: cmd });
+    const final = await device.waitForResult(cmd.id, { timeoutMs: (timeoutSec + 10) * 1000 });
+    res.json({ ok: true, command: final || cmd });
+  }));
+
+  r.get('/device/commands', (req, res) => {
+    res.json({ commands: device.listCommands(Number(req.query?.limit) || 30) });
+  });
+
+  // ----- Долговременная память -----
+  r.get('/memories', (req, res) => {
+    res.json({ memories: getConfig().memories || [] });
+  });
+  r.post('/memories', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const text = stripControlChars(String(req.body?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 800);
+    if (!text) return res.status(400).json({ error: 'Введите текст записи' });
+    cfg.memories = Array.isArray(cfg.memories) ? cfg.memories : [];
+    if (cfg.memories.length >= 200) return res.status(400).json({ error: 'Память переполнена (максимум 200 записей)' });
+    const item = { id: 'mem_' + uid(), text, createdAt: new Date().toISOString(), source: 'user' };
+    cfg.memories.push(item);
+    saveConfig();
+    res.json({ memory: item, memories: cfg.memories });
+  }));
+  r.put('/memories/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    const item = (cfg.memories || []).find((m) => m.id === req.params.id);
+    if (!item) return res.status(404).json({ error: 'Запись не найдена' });
+    const text = stripControlChars(String(req.body?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 800);
+    if (!text) return res.status(400).json({ error: 'Введите текст записи' });
+    item.text = text;
+    item.updatedAt = new Date().toISOString();
+    saveConfig();
+    res.json({ memory: item, memories: cfg.memories });
+  }));
+  r.delete('/memories/:id', wrap(async (req, res) => {
+    const cfg = getConfig();
+    cfg.memories = (cfg.memories || []).filter((m) => m.id !== req.params.id);
+    saveConfig();
+    res.json({ ok: true, memories: cfg.memories });
+  }));
+
+  // ----- Статистика провайдеров/моделей -----
+  r.get('/stats/models', (req, res) => {
+    res.json({ providers: metrics.summaryByProvider() });
   });
 
   // ----- Серверная автономная работа (живёт без клиента) -----

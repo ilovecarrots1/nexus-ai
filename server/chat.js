@@ -1,8 +1,11 @@
 // Оркестратор чата: потоковый стриминг, агентный цикл с инструментами и подтверждениями.
-import { getConversation, saveConversation } from './store.js';
+import { getConversation, saveConversation, saveConversationDeferred } from './store.js';
 import { uid, saveConfig } from './config.js';
 import { streamChat } from './providers.js';
 import { buildRegistry, toolsForLLM } from './tools.js';
+import { stripControlChars, sanitizeDeep } from './sanitize.js';
+import { pushNotification } from './notify.js';
+import { recordModelCall } from './metrics.js';
 
 const pendingApprovals = new Map(); // approvalId -> { resolve, conversationId }
 const approvedAlways = new Map(); // conversationId -> Set(toolName)
@@ -18,6 +21,13 @@ const EVENT_BUFFER_LIMIT = 600;
 const subscribers = new Map(); // conversationId -> Set<fn>
 const MAX_LLM_OUTPUT = 60000;
 const MAX_UI_OUTPUT = 8000;
+const REASONING_SNAP_MAX = 60000;
+
+function capReasoningTail(text, max = REASONING_SNAP_MAX) {
+  const s = String(text || '');
+  if (s.length <= max) return s;
+  return `…[размышления сокращены: ${s.length} симв.]\n${s.slice(-(max - 42))}`;
+}
 
 export function resolveApproval(approvalId, decision) {
   const p = pendingApprovals.get(approvalId);
@@ -62,11 +72,16 @@ function applySnapshotEvent(buf, obj) {
     case 'title': snap.title = obj.title || snap.title; break;
     case 'step': {
       const d = snap.draft;
-      if (d && (d.content || d.reasoning || (d.toolCalls || []).length)) {
-        d.streaming = false;
-        snap.segments.push(d);
+      if (obj.retry || obj.reset) {
+        // Повторная попытка шага: неудачный черновик отбрасываем, не добавляя в сегменты
+        snap.draft = emptySnapDraft(d?.model || snap.draft?.model || null);
+      } else {
+        if (d && (d.content || d.reasoning || (d.toolCalls || []).length)) {
+          d.streaming = false;
+          snap.segments.push(d);
+        }
+        snap.draft = emptySnapDraft(d?.model || snap.draft?.model || null);
       }
-      snap.draft = emptySnapDraft(d?.model || snap.draft?.model || null);
       break;
     }
     case 'delta':
@@ -75,7 +90,7 @@ function applySnapshotEvent(buf, obj) {
       break;
     case 'reasoning':
       if (!snap.draft) snap.draft = emptySnapDraft();
-      snap.draft.reasoning += obj.text || '';
+      snap.draft.reasoning = capReasoningTail(snap.draft.reasoning + (obj.text || ''));
       break;
     case 'tool_call':
       if (!snap.draft) snap.draft = emptySnapDraft();
@@ -137,11 +152,13 @@ export function getStreamSnapshot(conversationId) {
   const buf = eventBuffer.get(conversationId);
   if (!buf || !buf.snap) return null;
   const snap = buf.snap;
+  const segments = (snap.segments || []).map((seg) => ({ ...seg, reasoning: capReasoningTail(seg.reasoning) }));
+  const draft = snap.draft ? { ...snap.draft, reasoning: capReasoningTail(snap.draft.reasoning) } : snap.draft;
   return {
     seq: buf.seq,
     startedAt: snap.startedAt,
-    segments: snap.segments,
-    draft: snap.draft,
+    segments,
+    draft,
     extras: snap.extras || [],
     title: snap.title || null,
     live: snap.live || streamState.live.get(conversationId) || null,
@@ -200,7 +217,7 @@ function prettyDetail(name, args) {
 export function addStreamExtra(conversationId, text) {
   const a = activeStreams.get(conversationId);
   if (!a) return false;
-  const t = String(text || '').trim();
+  const t = stripControlChars(String(text || '')).trim();
   if (!t) return false;
   a.extra.push(t);
   return true;
@@ -242,9 +259,9 @@ function safeParseArgs(str) {
   if (!str) return {};
   try {
     const v = JSON.parse(str);
-    return v && typeof v === 'object' ? v : { value: v };
+    return sanitizeDeep(v && typeof v === 'object' ? v : { value: v });
   } catch {
-    return { _raw: String(str) };
+    return { _raw: stripControlChars(String(str)) };
   }
 }
 
@@ -261,8 +278,14 @@ function buildSystemPrompt(conv, settings, hasTools, cfg) {
   if (base) parts.push(base);
   if (agent && (conv.systemPrompt || '').trim()) parts.push(`Дополнительно от пользователя: ${conv.systemPrompt.trim()}`);
   parts.push(`Текущая дата и время: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}.`);
+  const memOn = settings.memoryEnabled !== false;
+  const memories = Array.isArray(cfg?.memories) ? cfg.memories : [];
+  if (memOn && memories.length) {
+    const list = memories.slice(-40).map((m) => `- ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
+    parts.push(`Долговременная память пользователя (факты и предпочтения; новое сохраняй инструментом memory_save):\n${list}`);
+  }
   if (hasTools) {
-    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты, веб-поиск (web_search) и чтение веб-страниц (web_fetch). Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
+    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты, веб-поиск (web_search), чтение веб-страниц (web_fetch), управление Android-устройством пользователя (device_info, device_exec — при наличии моста), долговременная память (memory_list, memory_save, memory_delete) и поиск по истории чатов (chat_search). Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
   }
   parts.push('Ты можешь оформлять схемы, диаграммы и цепочки мыслей кодовыми блоками ```mermaid (flowchart, sequenceDiagram, mindmap, gantt, timeline, classDiagram, stateDiagram) — они отобразятся пользователю как графика. Используй их для планов, структуры, цепочек «мысль → нить → мысль» и итогов работы.');
   return parts.join('\n\n');
@@ -406,10 +429,11 @@ export async function handleChat(req, res, deps, body) {
     const lastMsg = conv.messages[conv.messages.length - 1];
     if (!lastMsg) { send({ type: 'error', message: 'Нечего продолжать' }); return finish(); }
   } else {
-    let text = String(body.content ?? '');
+    // Управляющие символы (особенно U+0000) запрещены в API моделей — чистим сразу на входе.
+    let text = stripControlChars(String(body.content ?? ''));
     for (const att of body.attachments || []) {
       if (att?.name && typeof att.content === 'string') {
-        text += `\n\n[Вложение: ${att.name}]\n\`\`\`\n${truncate(att.content, 100000)}\n\`\`\``;
+        text += `\n\n[Вложение: ${stripControlChars(att.name)}]\n\`\`\`\n${truncate(stripControlChars(att.content), 100000)}\n\`\`\``;
       }
     }
     const images = (body.images || []).filter((im) => im?.dataUrl && /^data:image\//.test(im.dataUrl));
@@ -447,11 +471,24 @@ export async function handleChat(req, res, deps, body) {
 
   send({ type: 'start', conversationId: conv.id, model: modelInfo, userMessage: conv.messages[conv.messages.length - 1] });
 
+  const streamCfg = settings.streaming || {};
+  const connectTimeoutMs = Math.max(3000, Math.min(300000, (Number(streamCfg.connectTimeoutSec) || 45) * 1000));
+  const idleTimeoutMs = Math.max(5000, Math.min(600000, (Number(streamCfg.idleTimeoutSec) || 90) * 1000));
+  const reasoningMaxChars = Math.max(10000, Number(streamCfg.reasoningMaxChars) || 120000);
+  const reasoningTimeoutMs = Math.max(30000, (Number(streamCfg.reasoningTimeoutSec) || 240) * 1000);
+  const retryOnce = streamCfg.retryOnce !== false;
+  let fallbackModel = null;
+  if (streamCfg.fallback?.providerId && streamCfg.fallback?.modelId) {
+    const fp = (cfg.providers || []).find((p) => p.id === streamCfg.fallback.providerId);
+    if (fp) fallbackModel = { provider: fp, modelId: String(streamCfg.fallback.modelId) };
+  }
   const options = {
     temperature: body.options?.temperature ?? conv.temperature ?? settings.temperature,
     topP: body.options?.topP,
     maxTokens: body.options?.maxTokens ?? conv.maxTokens ?? settings.maxTokens,
     reasoningEffort: body.options?.reasoningEffort ?? conv.reasoningEffort ?? settings.reasoningEffort,
+    connectTimeoutMs,
+    idleTimeoutMs,
   };
 
   // Автосжатие контекста: если диалог занимает ~80% лимита модели,
@@ -470,11 +507,11 @@ export async function handleChat(req, res, deps, body) {
       // Пользователь дописал задачу прямо во время работы — модель увидит
       // дополнение на этом шаге (как «steer» в OpenCode)
       while (stream.extra.length) {
-        const extra = stream.extra.splice(0).join('\n\n');
+        const extra = stripControlChars(stream.extra.splice(0).join('\n\n'));
         if (!extra.trim()) continue;
         const em = { id: uid(), role: 'user', kind: 'extra', content: extra, createdAt: new Date().toISOString() };
         conv.messages.push(em);
-        saveConversation(conv);
+        saveConversationDeferred(conv);
         send({ type: 'extra', message: em });
       }
       const registry = buildRegistry({ cfg: { ...cfg, _workspaceDir: deps.workspaceDir, _save: saveConfig }, mcp, plugins });
@@ -493,47 +530,143 @@ export async function handleChat(req, res, deps, body) {
         createdAt: new Date().toISOString(),
       };
       const toolAcc = new Map();
-      let stepError = null;
-      let finishReason = null;
 
       send({ type: 'step', step, hasTools: llmTools.length > 0 });
       setLive(conv.id, { status: 'thinking', step, detail: `${convAgent ? convAgent.name + ' · ' : ''}шаг ${step}`, since: Date.now() });
       let announcedWriting = false;
 
-      try {
-        for await (const ev of streamChat({
-          provider, model: modelId, system, messages: llmMessages(), tools: llmTools, options, signal,
-        })) {
-          if (stream.aborted) break;
-          if (ev.type === 'thinking') setLive(conv.id, { status: 'thinking', step, detail: 'размышляет', since: Date.now() });
-          else if (ev.type === 'text') {
-            if (!announcedWriting && ev.delta) { announcedWriting = true; setLive(conv.id, { status: 'writing', step, detail: 'пишет ответ', since: Date.now() }); }
-            assistant.content += ev.delta;
-            send({ type: 'delta', text: ev.delta });
-          } else if (ev.type === 'reasoning') {
-            assistant.reasoning += ev.delta;
-            send({ type: 'reasoning', text: ev.delta });
-          } else if (ev.type === 'tool_call_delta') {
-            const cur = toolAcc.get(ev.index) || { id: null, name: '', arguments: '' };
-            if (ev.id) cur.id = ev.id;
-            if (ev.name) cur.name += ev.name;
-            if (ev.argumentsDelta) cur.arguments += ev.argumentsDelta;
-            toolAcc.set(ev.index, cur);
-          } else if (ev.type === 'usage') {
-            conv.usage = conv.usage || { promptTokens: 0, completionTokens: 0 };
-            conv.usage.promptTokens += ev.usage.prompt_tokens || 0;
-            conv.usage.completionTokens += ev.usage.completion_tokens || 0;
-            assistant.usage = {
-              promptTokens: (assistant.usage?.promptTokens || 0) + (ev.usage.prompt_tokens || 0),
-              completionTokens: (assistant.usage?.completionTokens || 0) + (ev.usage.completion_tokens || 0),
-            };
-            send({ type: 'usage', promptTokens: ev.usage.prompt_tokens || 0, completionTokens: ev.usage.completion_tokens || 0, total: conv.usage });
-          } else if (ev.type === 'done') {
-            finishReason = ev.finishReason;
-          }
+      // Попытка стрима с повтором (сторож долгих размышлений / таймаут / сетевая ошибка).
+      // На повторной попытке используется резервная модель, если она настроена.
+      let attemptProvider = provider;
+      let attemptModelId = modelId;
+      let retried = false;
+      let stepError = null;
+      let finishReason = null;
+
+      for (let attempt = 0; ; attempt++) {
+        const attemptStartedAt = Date.now();
+        if (attempt > 0) {
+          // Сбрасываем незавершённый черновик прошлой попытки
+          assistant.content = '';
+          assistant.reasoning = '';
+          assistant.toolCalls = [];
+          delete assistant.usage;
+          toolAcc.clear();
+          announcedWriting = false;
+          finishReason = null;
+          stepError = null;
+          send({ type: 'step', step, hasTools: llmTools.length > 0, retry: true, reset: true, attempt: attempt + 1 });
+          setLive(conv.id, { status: 'thinking', step, detail: `повторная попытка ${attempt + 1}${attemptProvider.id !== provider.id ? ` · ${attemptProvider.name || attemptProvider.id}` : ''}`, since: Date.now() });
         }
-      } catch (e) {
-        if (!stream.aborted) stepError = e;
+
+        let attemptAbortReason = null;
+        let toolChars = 0;
+        let reasoningChars = 0;
+        const attemptCtrl = new AbortController();
+        let wd = null;
+        const onOuterAbort = () => { try { attemptCtrl.abort(); } catch { /* ignore */ } };
+        if (signal.aborted) onOuterAbort();
+        else signal.addEventListener('abort', onOuterAbort, { once: true });
+        const abortAttempt = (reason) => {
+          if (attemptAbortReason) return;
+          attemptAbortReason = reason;
+          try { attemptCtrl.abort(); } catch { /* ignore */ }
+        };
+        wd = setInterval(() => {
+          if (stream.aborted) { abortAttempt('user_stop'); return; }
+          if (attemptAbortReason) return;
+          // Сторож считает только «чистое» размышление без ответа и вызовов инструментов
+          if (assistant.content || toolAcc.size > 0) return;
+          if (reasoningChars > reasoningMaxChars) abortAttempt('reasoning_limit');
+          else if (reasoningChars > 0 && Date.now() - attemptStartedAt > reasoningTimeoutMs) abortAttempt('reasoning_timeout');
+        }, 2000);
+        wd.unref?.();
+
+        try {
+          for await (const ev of streamChat({
+            provider: attemptProvider, model: attemptModelId, system, messages: llmMessages(), tools: llmTools, options, signal: attemptCtrl.signal,
+          })) {
+            if (stream.aborted) break;
+            if (attemptAbortReason) break;
+            if (ev.type === 'thinking') setLive(conv.id, { status: 'thinking', step, detail: 'размышляет', since: Date.now() });
+            else if (ev.type === 'text') {
+              const delta = stripControlChars(ev.delta || '');
+              if (!delta) continue;
+              if (!announcedWriting) { announcedWriting = true; setLive(conv.id, { status: 'writing', step, detail: 'пишет ответ', since: Date.now() }); }
+              assistant.content += delta;
+              send({ type: 'delta', text: delta });
+            } else if (ev.type === 'reasoning') {
+              const delta = stripControlChars(ev.delta || '');
+              if (!delta) continue;
+              reasoningChars += delta.length;
+              assistant.reasoning += delta;
+              send({ type: 'reasoning', text: delta });
+              if (!assistant.content && toolAcc.size === 0 && reasoningChars > reasoningMaxChars) abortAttempt('reasoning_limit');
+            } else if (ev.type === 'tool_call_delta') {
+              const cur = toolAcc.get(ev.index) || { id: null, name: '', arguments: '' };
+              if (ev.id) cur.id = ev.id;
+              if (ev.name) cur.name += stripControlChars(ev.name);
+              if (ev.argumentsDelta) cur.arguments += stripControlChars(ev.argumentsDelta);
+              toolChars += (ev.argumentsDelta || '').length;
+              toolAcc.set(ev.index, cur);
+            } else if (ev.type === 'usage') {
+              conv.usage = conv.usage || { promptTokens: 0, completionTokens: 0 };
+              conv.usage.promptTokens += ev.usage.prompt_tokens || 0;
+              conv.usage.completionTokens += ev.usage.completion_tokens || 0;
+              assistant.usage = {
+                promptTokens: (assistant.usage?.promptTokens || 0) + (ev.usage.prompt_tokens || 0),
+                completionTokens: (assistant.usage?.completionTokens || 0) + (ev.usage.completion_tokens || 0),
+              };
+              send({ type: 'usage', promptTokens: ev.usage.prompt_tokens || 0, completionTokens: ev.usage.completion_tokens || 0, total: conv.usage });
+            } else if (ev.type === 'done') {
+              finishReason = ev.finishReason;
+            }
+          }
+        } catch (e) {
+          if (!stream.aborted && !attemptAbortReason) stepError = e;
+        } finally {
+          if (wd) clearInterval(wd);
+          try { signal.removeEventListener('abort', onOuterAbort); } catch { /* ignore */ }
+        }
+
+        if (stream.aborted || attemptAbortReason === 'user_stop') break;
+
+        if (attemptAbortReason === 'reasoning_timeout' || attemptAbortReason === 'reasoning_limit') {
+          stepError = new Error(attemptAbortReason === 'reasoning_limit'
+            ? `Модель превысила лимит размышлений (${Math.round(reasoningChars / 1000)} тыс. символов) без ответа`
+            : `Модель слишком долго размышляла (${Math.round((Date.now() - attemptStartedAt) / 1000)} с) без ответа — попытка прервана`);
+          stepError.code = attemptAbortReason === 'reasoning_limit' ? 'REASONING_LIMIT' : 'REASONING_TIMEOUT';
+          stepError.retryable = true;
+          stepError.watchdog = true;
+        }
+
+        const okAttempt = !stepError;
+        try {
+          recordModelCall({
+            providerId: attemptProvider.id, modelId: attemptModelId, ok: okAttempt,
+            latencyMs: Date.now() - attemptStartedAt, error: stepError?.message || null,
+            tokens: (assistant.usage?.promptTokens || 0) + (assistant.usage?.completionTokens || 0),
+            fallback: attempt > 0,
+          });
+        } catch { /* статистика не критична */ }
+
+        if (!stepError) break;
+        if (stream.aborted) break;
+
+        const canRetry = !retried && retryOnce;
+        if (!canRetry) break;
+        retried = true;
+        const errMsg = stepError?.message || String(stepError);
+        if (fallbackModel && (fallbackModel.provider.id !== attemptProvider.id || fallbackModel.modelId !== attemptModelId)) {
+          attemptProvider = fallbackModel.provider;
+          attemptModelId = fallbackModel.modelId;
+          send({ type: 'notice', text: `Сбой модели (${errMsg.slice(0, 120)}). Повтор на резервной модели ${fallbackModel.provider.name || fallbackModel.provider.id} · ${fallbackModel.modelId}` });
+        } else {
+          send({ type: 'notice', text: `Сбой модели (${errMsg.slice(0, 120)}). Повторная попытка…` });
+        }
+        // Небольшая пауза перед повтором, чтобы провайдер успел освободиться
+        await new Promise((r) => setTimeout(r, 700));
+        if (stream.aborted) break;
       }
 
       if (stream.aborted) {
@@ -555,6 +688,7 @@ export async function handleChat(req, res, deps, body) {
         conv.messages.push(assistant);
         saveConversation(conv);
         setLive(conv.id, { status: 'error', detail: message.slice(0, 120), since: Date.now() });
+        pushNotification({ type: 'error', title: 'Ошибка ответа', body: message, conversationId: conv.id });
         send({ type: 'error', message });
         return finish();
       }
@@ -564,12 +698,25 @@ export async function handleChat(req, res, deps, body) {
         .filter(([, t]) => t.name)
         .map(([, t], i) => ({ id: t.id || `call_${uid()}${i}`, name: t.name, arguments: t.arguments || '{}' }));
 
+      if (attemptProvider.id !== provider.id || attemptModelId !== modelId) {
+        assistant.model = { providerId: attemptProvider.id, modelId: attemptModelId, providerName: attemptProvider.name || attemptProvider.id };
+        assistant.fallback = true;
+      }
+
+      if (assistant.reasoning && assistant.reasoning.length > 200000) {
+        assistant.reasoning = `…[размышления сокращены: ${assistant.reasoning.length} симв.]\n${assistant.reasoning.slice(-199940)}`;
+      }
       if (!toolCalls.length) {
         assistant.finishReason = finishReason;
         conv.messages.push(assistant);
         conv.model = modelInfo;
         saveConversation(conv);
         setLive(conv.id, { status: 'done', detail: 'готово', since: Date.now() });
+        const snippet = String(assistant.content || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+        // Автономная работа уведомляет о завершении/ошибке отдельно (autowork.js), без спама каждый ход
+        if (stream.kind !== 'autowork') {
+          pushNotification({ type: 'answer', title: conv.title || 'Ответ готов', body: snippet || 'Ответ готов', conversationId: conv.id });
+        }
         send({ type: 'done', message: assistant, usage: conv.usage, title: conv.title });
         return finish();
       }
@@ -587,7 +734,7 @@ export async function handleChat(req, res, deps, body) {
         };
       });
       conv.messages.push(assistant);
-      saveConversation(conv);
+      saveConversationDeferred(conv);
 
       const approved = approvedAlways.get(conv.id) || new Set();
       const autoApproveBase = settings.autoApproveTools === true || conv.autoApprove === true || body.autoApprove === true;
@@ -616,6 +763,8 @@ export async function handleChat(req, res, deps, body) {
             type: 'approval_request', approvalId, toolCallId: tc.id, name: def.name, title: def.title || def.name,
             source: def.source, description: def.description, arguments: parsedArgs,
           });
+          const apDetail = prettyDetail(def.name, parsedArgs);
+          pushNotification({ type: 'approval', title: 'Нужно подтверждение', body: `${def.title || def.name}${apDetail ? ': ' + apDetail : ''}`, conversationId: conv.id, meta: { approvalId, toolCallId: tc.id } });
           decision = await waitApproval(approvalId, conv.id, signal);
           if (stream.aborted) { status = 'denied'; decision = 'deny'; }
           if (decision === 'always') { approved.add(def.name); approvedAlways.set(conv.id, approved); }
@@ -632,8 +781,9 @@ export async function handleChat(req, res, deps, body) {
           try {
             output = await def.execute(parsedArgs, { conv, saveConversation, getConfig, plugins, mcp, workspaceDir: deps.workspaceDir });
             if (typeof output !== 'string') output = output === undefined || output === null ? '(готово)' : JSON.stringify(output, null, 2);
+            output = stripControlChars(output);
           } catch (e) {
-            output = `Ошибка выполнения инструмента «${def.title || def.name}»: ${e?.message || e}`;
+            output = stripControlChars(`Ошибка выполнения инструмента «${def.title || def.name}»: ${e?.message || e}`);
             isError = true;
             status = 'error';
           }
@@ -653,7 +803,7 @@ export async function handleChat(req, res, deps, body) {
             createdAt: new Date().toISOString(),
           };
           conv.messages.push(toolMsg);
-          saveConversation(conv);
+          saveConversationDeferred(conv);
           send({ type: 'tool_result', toolCallId: tc.id, name: def.name, title: def.title || def.name, isError, status, durationMs, content: truncate(output, MAX_UI_OUTPUT) });
           continue;
         }
@@ -664,7 +814,7 @@ export async function handleChat(req, res, deps, body) {
           arguments: tc.arguments, content: output, isError: true, status, durationMs: 0, createdAt: new Date().toISOString(),
         };
         conv.messages.push(toolMsg);
-        saveConversation(conv);
+        saveConversationDeferred(conv);
         send({ type: 'tool_result', toolCallId: tc.id, name: tc.name, title: def?.title || tc.name, isError: true, status, durationMs: 0, content: output });
         if (stream.aborted) break;
       }
@@ -674,7 +824,7 @@ export async function handleChat(req, res, deps, body) {
     // Дополнения, не успевшие дойти до модели (ход закончился раньше), сохраняем в
     // историю — их увидит следующий ход
     while (stream.extra.length) {
-      const extra = stream.extra.splice(0).join('\n\n');
+      const extra = stripControlChars(stream.extra.splice(0).join('\n\n'));
       if (!extra.trim()) continue;
       conv.messages.push({ id: uid(), role: 'user', kind: 'extra', content: extra, createdAt: new Date().toISOString() });
     }

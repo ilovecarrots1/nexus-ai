@@ -1,5 +1,6 @@
 package ru.nexus.ai;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import com.getcapacitor.BridgeActivity;
@@ -13,6 +14,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SshTunnelPlugin.class);
         registerPlugin(SafeAreaPlugin.class);
+        registerPlugin(AstralNativePlugin.class);
         super.onCreate(savedInstanceState);
         // Edge-to-edge: контент рисуется под статус-баром и навбаром,
         // вместо чёрной полосы сверху — прозрачные системные панели.
@@ -35,5 +37,36 @@ public class MainActivity extends BridgeActivity {
             }
             return windowInsets;
         });
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        AstralBridgeService.setAppForeground(this, true);
+        handleBridgeIntent(getIntent());
+    }
+
+    @Override
+    public void onPause() {
+        AstralBridgeService.setAppForeground(this, false);
+        super.onPause();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleBridgeIntent(intent);
+    }
+
+    private void handleBridgeIntent(Intent intent) {
+        if (intent == null) return;
+        try {
+            String conv = intent.getStringExtra("conversationId");
+            if (conv != null && !conv.trim().isEmpty()) {
+                AstralBridgeService.setPendingConversation(this, conv.trim());
+                intent.removeExtra("conversationId");
+            }
+        } catch (Exception ignored) {}
     }
 }

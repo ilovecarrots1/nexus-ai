@@ -4,6 +4,7 @@
 import { getConfig, saveConfig, uid } from './config.js';
 import * as store from './store.js';
 import { handleChat, stopChat, subscribeStream } from './chat.js';
+import { pushNotification } from './notify.js';
 
 const MSK_OFFSET_MS = 3 * 3600e3;
 const PING_DELAY_MS = 12e3; // пауза между ответом модели и «продолжай»
@@ -111,6 +112,21 @@ async function loop(deps) {
       a.iterations += 1;
       const res = await runTurn(deps, a.conversationId, content);
       a.lastTurnAt = Date.now();
+      // Чекпоинт: сохраняем прогресс, чтобы после рестарта сервера знать число ходов
+      try {
+        const c = getConfig();
+        if (c.autowork && c.autowork.conversationId === a.conversationId) {
+          c.autowork.iterations = a.iterations;
+          c.autowork.lastTurnAt = a.lastTurnAt;
+          saveConfig();
+        }
+      } catch { /* ignore */ }
+      if (res === 'error' && active === a) {
+        pushNotification({
+          type: 'autowork', title: 'Автономная работа: ошибка',
+          body: a.lastError || 'Ход завершился с ошибкой', conversationId: a.conversationId, sound: false,
+        });
+      }
       if (res === 'stopped' || active !== a) break; // остановлено вручную
       if (Date.now() >= a.until) break;
       // Модель закончила раньше дедлайна — через паузу придёт «продолжай»
@@ -121,8 +137,16 @@ async function loop(deps) {
   }
   if (active === a) {
     active = null;
+    const finishedByDeadline = Date.now() >= a.until;
     const cfg = getConfig();
     if (cfg.autowork) { delete cfg.autowork; saveConfig(); }
+    if (finishedByDeadline) {
+      pushNotification({
+        type: 'autowork', title: 'Автономная работа завершена',
+        body: `Дедлайн ${mskTimeString(a.until)} МСК · ходов: ${a.iterations}`,
+        conversationId: a.conversationId,
+      });
+    }
   }
 }
 
@@ -148,7 +172,7 @@ export function startAutowork(deps, { conversationId, until, prompt }) {
     pendingPrompt: String(prompt || '').trim() || buildPing(until),
   };
   const cfg = getConfig();
-  cfg.autowork = { conversationId, until };
+  cfg.autowork = { conversationId, until, startedAt: Date.now(), iterations: 0 };
   saveConfig();
   loop(deps).catch(() => { if (active) { active = null; } });
   return { ok: true, ...getAutoworkStatus() };
@@ -162,5 +186,9 @@ export function resumeAutowork(deps) {
   if (aw.until <= Date.now() + 60e3) { delete cfg.autowork; saveConfig(); return false; }
   if (!store.getConversation(aw.conversationId)) { delete cfg.autowork; saveConfig(); return false; }
   const res = startAutowork(deps, { conversationId: aw.conversationId, until: aw.until });
+  if (res.ok && active) {
+    active.iterations = Math.max(0, Number(aw.iterations) || 0);
+    active.startedAt = Number(aw.startedAt) || active.startedAt;
+  }
   return Boolean(res.ok);
 }

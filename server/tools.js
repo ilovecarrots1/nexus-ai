@@ -1,6 +1,8 @@
 // Единый реестр инструментов для агентного режима: SSH, MCP, плагины, агенты.
 import * as ssh from './ssh.js';
-import { uid } from './config.js';
+import * as device from './device.js';
+import { searchConversations } from './store.js';
+import { uid, saveConfig } from './config.js';
 
 export function sanitizeToolName(raw) {
   let s = String(raw || 'tool').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
@@ -369,6 +371,157 @@ export function buildRegistry({ cfg, mcp, plugins }) {
       } catch (e) {
         return `Не удалось загрузить страницу: ${String(e.message || e)}`;
       }
+    },
+  });
+
+  // ----- Управление Android-устройством (мост APK, root/shell) -----
+  if (cfg.settings?.deviceControlEnabled !== false) {
+    add({
+      name: 'device_info',
+      title: 'Android-устройство: информация',
+      description: 'Показывает зарегистрированные Android-устройства пользователя (модель, версия Android, наличие root, онлайн-статус). Вызывай перед device_exec, чтобы узнать id устройства или проверить связь.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      requiresApproval: false,
+      source: 'device',
+      execute: async () => {
+        const list = device.listDevices();
+        if (!list.length) return 'Нет зарегистрированных Android-устройств. Установите APK Astral, подключитесь к этому серверу и включите «Настройки → Устройство → Фоновый мост».';
+        return list.map((d) => `- id: ${d.id} | ${d.manufacturer ? d.manufacturer + ' ' : ''}${d.model || d.name} | Android ${d.android || '?'} (SDK ${d.sdk || '?'}) | root: ${d.root === true ? 'да' : d.root === false ? 'нет' : 'неизвестно'} | ${d.online ? 'онлайн' : 'офлайн (последний раз ' + new Date(d.lastSeen || d.registeredAt || Date.now()).toLocaleString('ru-RU') + ')'}`).join('\n');
+      },
+    });
+    add({
+      name: 'device_exec',
+      title: 'Команда на Android-устройстве',
+      description: 'Выполняет shell-команду на Android-устройстве пользователя через мост APK. По умолчанию от имени root (su -c), если на устройстве есть root; иначе можно указать root=false. Возвращает код выхода, stdout и stderr. Подходит для управления телефоном: файлы, пакеты, настройки, перезагрузка, съёмка, ввод и т.п.',
+      parameters: {
+        type: 'object',
+        properties: {
+          device: { type: 'string', description: 'ID или имя устройства (необязательно — если оно одно онлайн)' },
+          command: { type: 'string', description: 'Shell-команда для выполнения на Android' },
+          root: { type: 'boolean', description: 'Выполнить через root (su -c). По умолчанию true' },
+          timeout_sec: { type: 'number', description: 'Таймаут в секундах (по умолчанию 30, максимум 300)' },
+        },
+        required: ['command'],
+      },
+      requiresApproval: true,
+      source: 'device',
+      execute: async (args, ctx) => {
+        if (cfg.settings?.deviceControlEnabled === false) throw new Error('Управление Android-устройством отключено в настройках');
+        if (args.root === true && cfg.settings?.deviceRootRequired === true) { /* noop */ }
+        const timeoutSec = Math.max(1, Math.min(300, Number(args.timeout_sec) || 30));
+        const cmd = device.enqueueCommand({
+          deviceId: args.device || null,
+          command: String(args.command || ''),
+          root: args.root !== false,
+          timeoutSec,
+          source: 'agent',
+          conversationId: ctx?.conv?.id || null,
+        });
+        const final = await device.waitForResult(cmd.id, { timeoutMs: (timeoutSec + 10) * 1000 });
+        const c = final || cmd;
+        const lines = [`Команда #${c.id} · устройство ${c.deviceId} · статус: ${c.status}${c.exitCode !== null && c.exitCode !== undefined ? ` · код выхода: ${c.exitCode}` : ''}${c.durationMs != null ? ` · ${c.durationMs} мс` : ''}`];
+        if (c.timedOut) lines.push('⚠️ Команда не завершилась за отведённый таймаут (или устройство не ответило вовремя).');
+        if (c.error) lines.push(`Ошибка: ${c.error}`);
+        if (c.stdout) lines.push(`--- stdout ---\n${String(c.stdout).slice(0, 20000)}`);
+        if (c.stderr) lines.push(`--- stderr ---\n${String(c.stderr).slice(0, 8000)}`);
+        if (!c.stdout && !c.stderr && !c.error) lines.push('(пустой вывод)');
+        return lines.join('\n');
+      },
+    });
+  }
+
+  // ----- Долговременная память -----
+  if (cfg.settings?.memoryEnabled !== false) {
+    const liveCfg = (ctx) => { try { return ctx?.getConfig?.() || cfg; } catch { return cfg; } };
+    add({
+      name: 'memory_list',
+      title: 'Долговременная память',
+      description: 'Показывает сохранённые факты и предпочтения пользователя из долговременной памяти.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      requiresApproval: false,
+      source: 'memory',
+      execute: async (args, ctx) => {
+        const mem = liveCfg(ctx).memories || [];
+        if (!mem.length) return 'Память пуста.';
+        return mem.map((m) => `- [${m.id}] ${m.text}`).join('\n');
+      },
+    });
+    add({
+      name: 'memory_save',
+      title: 'Запомнить факт',
+      description: 'Сохраняет важный факт о пользователе или его предпочтениях в долговременную память. Используй для стабильных сведений (имя, стиль общения, технологии, проекты), а не для временного контекста.',
+      parameters: {
+        type: 'object',
+        properties: { text: { type: 'string', description: 'Краткий факт для запоминания' } },
+        required: ['text'],
+      },
+      requiresApproval: false,
+      source: 'memory',
+      execute: async (args, ctx) => {
+        const c = liveCfg(ctx);
+        const text = String(args.text || '').replace(/\s+/g, ' ').trim().slice(0, 800);
+        if (!text) throw new Error('Укажите text');
+        c.memories = Array.isArray(c.memories) ? c.memories : [];
+        const dup = c.memories.find((m) => String(m.text || '').toLowerCase() === text.toLowerCase());
+        if (dup) return `Уже сохранено в памяти (${dup.id}).`;
+        if (c.memories.length >= 200) throw new Error('Память переполнена (200 записей) — попросите пользователя удалить лишнее в настройках.');
+        const item = { id: 'mem_' + uid(), text, createdAt: new Date().toISOString(), source: 'agent' };
+        c.memories.push(item);
+        try { cfg._save?.(); } catch { /* ignore */ }
+        return `Сохранено в память (${item.id}): ${text}`;
+      },
+    });
+    add({
+      name: 'memory_delete',
+      title: 'Забыть факт',
+      description: 'Удаляет запись из долговременной памяти по id или по тексту (частичное совпадение).',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string', description: 'ID записи (необязательно)' }, query: { type: 'string', description: 'Текст или часть текста для удаления' } },
+      },
+      requiresApproval: false,
+      source: 'memory',
+      execute: async (args, ctx) => {
+        const c = liveCfg(ctx);
+        if (!Array.isArray(c.memories)) c.memories = [];
+        const id = String(args.id || '').trim();
+        const q = String(args.query || '').trim().toLowerCase();
+        if (!id && !q) throw new Error('Укажите id или query');
+        const before = c.memories.length;
+        for (let i = c.memories.length - 1; i >= 0; i--) {
+          const m = c.memories[i];
+          if ((id && m.id === id) || (!id && q && String(m.text || '').toLowerCase().includes(q))) c.memories.splice(i, 1);
+        }
+        const removed = before - c.memories.length;
+        if (!removed) return 'Ничего не найдено для удаления.';
+        try { (c._save || saveConfig)(); } catch { /* ignore */ }
+        return `Удалено записей из памяти: ${removed}`;
+      },
+    });
+  }
+
+  // ----- История чатов -----
+  add({
+    name: 'chat_search',
+    title: 'Поиск по истории чатов',
+    description: 'Полнотекстовый поиск по прошлым диалогам пользователя. Возвращает id чатов, заголовки, найденные фрагменты и число совпадений.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Что искать' },
+        limit: { type: 'number', description: 'Максимум результатов (по умолчанию 8)' },
+      },
+      required: ['query'],
+    },
+    requiresApproval: false,
+    source: 'tool',
+    execute: async (args) => {
+      const q = String(args.query || '').trim();
+      if (!q) return 'Укажите query.';
+      const limit = Math.max(1, Math.min(20, Number(args.limit) || 8));
+      const res = searchConversations(q, { limit });
+      if (!res.length) return `По запросу «${q}» ничего не найдено в истории чатов.`;
+      return res.map((r, i) => `${i + 1}. ${r.title} (id: ${r.id}, совпадений: ${r.matches})\n   ${r.match?.role === 'title' ? 'заголовок' : r.match?.role === 'user' ? 'пользователь' : 'ассистент'}: ${r.match?.snippet || ''}`).join('\n');
     },
   });
 

@@ -35,6 +35,25 @@ function defaultConfig() {
       temperature: 0.7,
       maxTokens: 4096,
       accessToken: '',
+      // Устойчивость стрима: таймауты подключения/простоя, сторож долгих размышлений
+      // и резервная модель, если основная зависла или вернула ошибку.
+      streaming: {
+        connectTimeoutSec: 45,
+        idleTimeoutSec: 90,
+        reasoningMaxChars: 120000,
+        reasoningTimeoutSec: 240,
+        retryOnce: true,
+        fallback: null, // { providerId, modelId }
+      },
+      notifications: {
+        enabled: true,
+        sound: 'chime',
+        notifyWhenOpen: false,
+        hideText: false,
+        events: { answer: true, error: true, approval: true, autowork: true },
+      },
+      deviceControlEnabled: true,
+      memoryEnabled: true,
     },
     providers: [
       { id: 'openai', name: 'OpenAI', type: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: '', enabled: true, models: [
@@ -81,6 +100,7 @@ function defaultConfig() {
       { id: 'p-review', title: 'Ревью кода', text: 'Сделай подробное ревью кода: баги, безопасность, производительность, читаемость. Предложи исправления.' },
       { id: 'p-summary', title: 'Кратко резюмируй', text: 'Сделай краткое структурированное резюме по пунктам.' },
     ],
+    memories: [],
   };
 }
 
@@ -122,6 +142,7 @@ export function loadConfig() {
   for (const base of def.agents) {
     if (!config.agents.some((a) => a.id === base.id)) config.agents.push(base);
   }
+  config.memories = Array.isArray(config.memories) ? config.memories : [];
   return config;
 }
 
@@ -179,6 +200,7 @@ export function publicState() {
     plugins: c.plugins,
     agents: c.agents || [],
     prompts: c.prompts,
+    memories: c.memories || [],
     workspaceDir: WORKSPACE_DIR,
     pluginsDir: PLUGINS_DIR,
   };

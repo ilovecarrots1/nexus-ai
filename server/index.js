@@ -10,7 +10,11 @@ import { McpManager } from './mcp.js';
 import { createRoutes } from './routes.js';
 import { resumeAutowork } from './autowork.js';
 import { openShell } from './ssh.js';
+import { sanitizeDeep } from './sanitize.js';
+import { flushAllConversations } from './store.js';
 
+process.on('SIGTERM', () => { try { flushAllConversations(); } catch { /* ignore */ } process.exit(0); });
+process.on('SIGINT', () => { try { flushAllConversations(); } catch { /* ignore */ } process.exit(0); });
 const PORT = Number(process.env.NEXUS_PORT || process.env.PORT || 8787);
 const HOST = process.env.NEXUS_HOST || '0.0.0.0';
 
@@ -51,6 +55,15 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.json({ limit: '30mb' }));
+// Запрещаем управляющие символы (включая U+0000) во всех входящих JSON-данных:
+// сохранённая память, настройки, сообщения и результаты инструментов не должны
+// содержать символы, из-за которых API моделей отвечает HTTP 400.
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === 'object') {
+    try { req.body = sanitizeDeep(req.body); } catch { /* ignore */ }
+  }
+  next();
+});
 
 // Авторизация для API (кроме health) и WebSocket
 app.use('/api', (req, res, next) => {

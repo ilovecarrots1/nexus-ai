@@ -53,6 +53,11 @@ const ICONS = {
   erase: '<path d="M20 20H7L3 16a2 2 0 0 1 0-2.83l9.17-9.17a2 2 0 0 1 2.83 0l6 6a2 2 0 0 1 0 2.83L13 20"/><line x1="8" y1="20" x2="18" y2="10"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  smartphone: '<rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>',
+  database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+  volume: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
 };
 
 function icon(name, cls = '') {
@@ -124,6 +129,27 @@ async function sshNative(method, options = {}) {
   if (typeof cap.nativePromise === 'function') return cap.nativePromise('SshTunnel', method, options);
   if (cap.Plugins?.SshTunnel?.[method]) return cap.Plugins.SshTunnel[method](options);
   throw new Error('SSH-модуль недоступен в этой сборке приложения');
+}
+
+/* ---------- Нативный мост Astral (уведомления, фоновый сервис, управление устройством) ---------- */
+function astralNativeAvailable() {
+  const cap = window.Capacitor;
+  if (!cap || !isNativePlatform()) return false;
+  if (typeof cap.nativePromise === 'function') return true;
+  return Boolean(cap.Plugins?.AstralNative && (cap.Plugins.AstralNative.bridgeStatus || cap.Plugins.AstralNative.getDeviceId));
+}
+async function astralNative(method, options = {}) {
+  const cap = window.Capacitor;
+  if (!astralNativeAvailable()) throw new Error('Нативный модуль Astral доступен только в Android-приложении');
+  if (typeof cap.nativePromise === 'function') return cap.nativePromise('AstralNative', method, options);
+  if (cap.Plugins?.AstralNative?.[method]) return cap.Plugins.AstralNative[method](options);
+  throw new Error('Нативный модуль Astral недоступен в этой сборке приложения');
+}
+function getBridgeEnabled() {
+  try { return localStorage.getItem('nexus.bridgeEnabled') !== '0'; } catch { return true; }
+}
+function setBridgeEnabled(v) {
+  try { localStorage.setItem('nexus.bridgeEnabled', v ? '1' : '0'); } catch { /* ignore */ }
 }
 function getSshConfig() {
   try { const v = JSON.parse(localStorage.getItem('nexus.ssh') || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
@@ -278,7 +304,23 @@ const state = {
   term: null, fit: null, termWs: null, termConnected: false, termServerId: null, termSelected: null, termDecoder: null,
   termPending: [], termOffset: 0, termSessionId: null, termWanted: false, termReconnectTries: 0, termReconnectTimer: null,
   search: '',
+  searchRemote: { q: '', results: [], loading: false, error: false },
+  searchSeq: 0,
+  searchTimer: null,
   connected: false,
+  // уведомления и нативный мост
+  notifySince: null,
+  notifyTimer: null,
+  notifyPolling: false,
+  notifyPerm: 'unknown',
+  nativeStatus: null,
+  deviceState: null,
+  deviceCommands: [],
+  deviceLastResult: null,
+  nativeCmdResult: null,
+  rootResult: null,
+  modelStats: null,
+  settingsMemEdit: null,
 };
 
 /* ============================================================
@@ -342,6 +384,12 @@ async function resumeAfterBackground() {
     state.backgroundDrop = false;
     state.networkPaused = false;
     syncWorkStatus();
+    if (isNativePlatform()) {
+      syncNativeBridge().catch(() => {});
+      checkPendingConversation().catch(() => {});
+    } else {
+      pollBrowserNotifications();
+    }
     const conv = state.current;
     if (!conv) return;
     let st = null;
@@ -389,6 +437,242 @@ async function resumeAfterBackground() {
   }
 }
 
+/* ============================================================
+ *  Уведомления, звук и нативный фоновый мост
+ * ============================================================ */
+function notifySettings() {
+  const n = state.data?.settings?.notifications || {};
+  const ev = n.events || {};
+  return {
+    enabled: n.enabled !== false,
+    sound: ['chime', 'system', 'none'].includes(n.sound) ? n.sound : 'chime',
+    notifyWhenOpen: Boolean(n.notifyWhenOpen),
+    hideText: Boolean(n.hideText),
+    events: {
+      answer: ev.answer !== false,
+      error: ev.error !== false,
+      approval: ev.approval !== false,
+      autowork: ev.autowork !== false,
+    },
+  };
+}
+
+let astralAudioCtx = null;
+/** Мягкий двухнотный звон A5→E6 (как в нативном канале astral_chime). */
+function playChime() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!astralAudioCtx) astralAudioCtx = new AC();
+    if (astralAudioCtx.state === 'suspended') astralAudioCtx.resume().catch(() => {});
+    const now = astralAudioCtx.currentTime;
+    const master = astralAudioCtx.createGain();
+    master.gain.value = 0.5;
+    master.connect(astralAudioCtx.destination);
+    const notes = [
+      { freq: 880.0, at: 0, dur: 0.55, gain: 0.34 },
+      { freq: 1318.51, at: 0.16, dur: 0.62, gain: 0.32 },
+    ];
+    for (const n of notes) {
+      const osc = astralAudioCtx.createOscillator();
+      const g = astralAudioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.at);
+      g.gain.setValueAtTime(0.0001, now + n.at);
+      g.gain.exponentialRampToValueAtTime(n.gain, now + n.at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + n.at + n.dur);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(now + n.at);
+      osc.stop(now + n.at + n.dur + 0.03);
+    }
+    setTimeout(() => { try { master.disconnect(); } catch { /* ignore */ } }, 1400);
+  } catch { /* звук не критичен */ }
+}
+
+async function refreshNotifyPermission() {
+  if (astralNativeAvailable()) {
+    try {
+      const r = await astralNative('notificationPermissionState');
+      state.notifyPerm = r?.granted ? 'granted' : 'default';
+      return state.notifyPerm;
+    } catch { /* fallback ниже */ }
+  }
+  if (typeof Notification === 'undefined') state.notifyPerm = 'unsupported';
+  else state.notifyPerm = Notification.permission || 'default';
+  return state.notifyPerm;
+}
+
+async function requestNotifyPermission() {
+  if (astralNativeAvailable()) {
+    try {
+      const r = await astralNative('requestNotificationPermission');
+      state.notifyPerm = r?.granted ? 'granted' : 'denied';
+      return state.notifyPerm;
+    } catch (e) {
+      toast('Не удалось запросить разрешение: ' + (e.message || e), 'err', 4000);
+      return state.notifyPerm;
+    }
+  }
+  if (typeof Notification !== 'undefined' && Notification.requestPermission) {
+    try { state.notifyPerm = await Notification.requestPermission(); } catch { state.notifyPerm = Notification.permission || 'denied'; }
+  } else state.notifyPerm = 'unsupported';
+  return state.notifyPerm;
+}
+
+function showBrowserNotification(item) {
+  const ns = notifySettings();
+  const title = item.title || 'Astral';
+  const body = ns.hideText ? 'Новое уведомление Astral' : (item.body || '');
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      const n = new Notification(title, {
+        body,
+        tag: `astral-${item.seq || Date.now()}`,
+        silent: ns.sound === 'chime' || ns.sound === 'none',
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch { /* ignore */ }
+        if (item.conversationId) openConversation(item.conversationId).catch(() => {});
+        try { n.close(); } catch { /* ignore */ }
+      };
+    } catch { /* некоторые браузеры запрещают конструктор */ }
+  }
+}
+
+function deliverBrowserNotification(item, { forceSound = false } = {}) {
+  if (!item) return;
+  const ns = notifySettings();
+  const type = item.type || 'info';
+  if (ns.enabled && ns.events && ns.events[type] === false) return;
+  const convId = item.conversationId || null;
+  const appVisible = document.visibilityState !== 'hidden';
+  const sameConv = Boolean(convId && state.current && convId === state.current.id);
+  const suppressed = ns.enabled && appVisible && !ns.notifyWhenOpen && (!convId || sameConv);
+  if (suppressed && !forceSound) return;
+  const soundAllowed = item.sound !== 0 && item.sound !== false && item.sound !== 'none';
+  if (ns.enabled && soundAllowed && ns.sound !== 'none') {
+    if (ns.sound === 'chime') playChime();
+    else if (ns.sound === 'system' && !(typeof Notification !== 'undefined' && Notification.permission === 'granted' && !appVisible)) playChime();
+  }
+  // В открытом чате при notifyWhenOpen озвучиваем ответ, но не дублируем его системным уведомлением
+  const skipOsNotification = appVisible && sameConv;
+  if (ns.enabled && !forceSound && !skipOsNotification) showBrowserNotification(item);
+}
+
+async function pollBrowserNotifications() {
+  if (isNativePlatform() || state.notifyPolling || !state.connected) return;
+  state.notifyPolling = true;
+  try {
+    if (state.notifySince === null) {
+      const r = await api('/api/notifications/recent?limit=1', { timeoutMs: 8000 });
+      state.notifySince = Number(r?.seq) || 0;
+      return;
+    }
+    const r = await api(`/api/notifications?since=${state.notifySince}&limit=50`, { timeoutMs: 10000 });
+    const seq = Number(r?.seq) || 0;
+    if (seq < state.notifySince) state.notifySince = seq;
+    const items = Array.isArray(r?.items) ? r.items : [];
+    for (const item of items) {
+      if (!item) continue;
+      const iseq = Number(item.seq) || 0;
+      if (iseq > state.notifySince) state.notifySince = iseq;
+      deliverBrowserNotification(item);
+    }
+  } catch { /* сеть недоступна — попробуем на следующем тике */ } finally {
+    state.notifyPolling = false;
+  }
+}
+
+function startNotifyPolling() {
+  if (isNativePlatform()) return;
+  if (state.notifyTimer) clearInterval(state.notifyTimer);
+  state.notifyTimer = setInterval(() => { pollBrowserNotifications(); }, 4000);
+  pollBrowserNotifications();
+}
+
+async function testNotificationSound() {
+  const ns = notifySettings();
+  const sound = $('#nf-sound')?.value || ns.sound;
+  const hideText = Boolean($('#nf-hideText')?.checked);
+  if (astralNativeAvailable()) {
+    try {
+      await astralNative('notify', {
+        title: 'Astral',
+        body: 'Проверка уведомления и звука',
+        type: 'answer',
+        sound,
+        hideText,
+        conversationId: state.current?.id || '',
+      });
+      toast('Тестовое уведомление отправлено', 'ok', 2200);
+      return;
+    } catch (e) { toast('Не удалось показать уведомление: ' + (e.message || e), 'err', 4000); }
+  }
+  if (sound === 'chime' || sound === 'system') playChime();
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try { new Notification('Astral', { body: hideText ? 'Новое уведомление Astral' : 'Проверка уведомления и звука', tag: 'astral-test' }); } catch { /* ignore */ }
+  }
+  toast(sound === 'none' ? 'Звук отключён — проверьте настройки канала' : 'Звук и уведомление проверены', 'ok', 2200);
+}
+
+/** Синхронизация настроек и запуск фонового моста в APK. */
+async function syncNativeBridge({ restart = false } = {}) {
+  if (!astralNativeAvailable()) return null;
+  try {
+    const ns = notifySettings();
+    const url = (state.serverBase || '').trim();
+    const connected = state.connected && Boolean(url) && Boolean(state.data);
+    const enabled = getBridgeEnabled();
+    const baseOpts = {
+      appVisible: document.visibilityState !== 'hidden',
+      visibleConversation: state.current?.id || '',
+      notificationsEnabled: ns.enabled,
+      deviceControlEnabled: state.data?.settings?.deviceControlEnabled !== false,
+      sound: ns.sound,
+      hideText: ns.hideText,
+      notifyWhenOpen: ns.notifyWhenOpen,
+    };
+    try { await astralNative('configure', baseOpts); } catch { /* ignore */ }
+    if (!connected || !enabled) {
+      if (!enabled) { try { await astralNative('stopBridge', {}); } catch { /* ignore */ } }
+      const st = await astralNative('bridgeStatus', {}).catch(() => null);
+      state.nativeStatus = st || state.nativeStatus;
+      return state.nativeStatus;
+    }
+    // При смене сервера/ключа или явном перезапуске перезапускаем сервис
+    const prev = state.nativeStatus;
+    const needStart = restart || !prev?.running || prev.url !== url || !prev.hasToken;
+    if (needStart) {
+      await astralNative('startBridge', {
+        ...baseOpts,
+        url,
+        token: state.token || '',
+      });
+    }
+    const st = await astralNative('bridgeStatus', {}).catch(() => null);
+    if (st) state.nativeStatus = st;
+    return state.nativeStatus;
+  } catch { return state.nativeStatus; }
+}
+
+async function checkPendingConversation() {
+  if (!astralNativeAvailable() || !state.connected) return;
+  try {
+    const r = await astralNative('getPendingConversation', {});
+    const id = r?.conversationId;
+    if (id) {
+      const exists = state.conversations.some((c) => c.id === id);
+      if (exists) await openConversation(id);
+      else {
+        // чат мог быть создан после загрузки списка — обновим список
+        await loadConversations();
+        if (state.conversations.some((c) => c.id === id)) await openConversation(id);
+      }
+    }
+  } catch { /* ignore */ }
+}
+
 function updateServerPill(ok) {
   const dot = $('#server-dot');
   const text = $('#server-pill-text');
@@ -423,12 +707,23 @@ async function connectAndLoad() {
   if (state.data.settings?.theme && !localStorage.getItem('nexus.theme')) applyTheme(state.data.settings.theme);
   if (state.current && state.conversations.some((c) => c.id === state.current.id)) {
     await openConversation(state.current.id);
-    return;
+  } else {
+    const last = localStorage.getItem('nexus.lastConv');
+    const target = state.conversations.find((c) => c.id === last) || state.conversations[0];
+    if (target) await openConversation(target.id);
+    else await newChat();
   }
-  const last = localStorage.getItem('nexus.lastConv');
-  const target = state.conversations.find((c) => c.id === last) || state.conversations[0];
-  if (target) await openConversation(target.id);
-  else await newChat();
+  // уведомления, фоновый мост и переход из уведомления
+  refreshNotifyPermission().catch(() => {});
+  if (isNativePlatform()) {
+    state.nativeStatus = null;
+    syncNativeBridge({ restart: true }).catch(() => {});
+    checkPendingConversation().catch(() => {});
+  } else {
+    state.notifySince = null;
+    startNotifyPolling();
+    setTimeout(() => { pollBrowserNotifications(); }, 1200);
+  }
 }
 
 /* ============================================================
@@ -998,7 +1293,12 @@ function assistantRunHtml({ run, streaming = false, live = false, draft = false,
   const agentName = [...msgs].reverse().find((m) => m.agent)?.agent || 'ИИ';
   const showReasoning = state.data?.settings?.showReasoning !== false;
   const rawReasoning = msgs.map((m) => m.reasoning || '').filter(Boolean).join('\n\n');
-  const reasoningText = rawReasoning.length > 8000 ? `${rawReasoning.slice(0, 8000)}\n\n… (размышления сокращены: ${rawReasoning.length.toLocaleString('ru-RU')} симв.)` : rawReasoning;
+  const REASONING_SHOW_MAX = 12000;
+  const reasoningText = rawReasoning.length > REASONING_SHOW_MAX
+    ? (live
+      ? `… (показаны последние ${REASONING_SHOW_MAX.toLocaleString('ru-RU')} из ${rawReasoning.length.toLocaleString('ru-RU')} симв.)\n${rawReasoning.slice(-REASONING_SHOW_MAX)}`
+      : (rawReasoning.length > 8000 ? `${rawReasoning.slice(0, 8000)}\n\n… (размышления сокращены: ${rawReasoning.length.toLocaleString('ru-RU')} симв.)` : rawReasoning))
+    : rawReasoning;
   const hasReasoning = showReasoning && Boolean(reasoningText);
   const contentMsgs = msgs.filter((m) => m.content);
   const tools = run.tools || [];
@@ -1453,11 +1753,11 @@ function renderConvList() {
   if (!box) return;
   const q = state.search.trim().toLowerCase();
   const list = state.conversations.filter((c) => !q || (c.title || '').toLowerCase().includes(q) || (c.preview || '').toLowerCase().includes(q));
-  if (!list.length) {
-    box.innerHTML = `<div class="conv-empty">${state.conversations.length ? 'Ничего не найдено' : 'Пока нет чатов.<br>Начните новый разговор!'}</div>`;
-    return;
-  }
-  const pinned = list.filter((c) => c.pinned), rest = list.filter((c) => !c.pinned);
+  const sr = state.searchRemote || {};
+  const remoteActive = q.length >= 2 && sr.q === state.search.trim();
+  const localIds = new Set(list.map((c) => c.id));
+  // Полнотекстовый поиск по сообщениям на сервере: добавляем чаты, которых нет в локальной выдаче
+  const remoteHits = remoteActive ? (sr.results || []).filter((r) => r && r.id && !localIds.has(r.id)) : [];
   const itemHtml = (c) => `<div class="conv-item ${state.current?.id === c.id ? 'active' : ''}" data-id="${esc(c.id)}" title="Двойной клик — переименовать">
       <div class="conv-title-row">${c.pinned ? `<span class="conv-pin-ic">${icon('pin')}</span>` : ''}<span class="conv-title">${esc(c.title || 'Новый чат')}</span></div>
       <span class="conv-preview">${esc(c.preview || 'Нет сообщений')}${c.preview ? ' · ' : ''}${esc(relTime(c.updatedAt))}</span>
@@ -1466,9 +1766,55 @@ function renderConvList() {
         <button class="danger" data-action="conv-del" data-id="${esc(c.id)}" title="Удалить">${icon('trash')}</button>
       </div>
     </div>`;
-  box.innerHTML =
-    (pinned.length ? `<div class="conv-group">Закреплённые</div>${pinned.map(itemHtml).join('')}` : '') +
-    (rest.length ? `${pinned.length ? '<div class="conv-group">Чаты</div>' : ''}${rest.map(itemHtml).join('')}` : '');
+  const hitHtml = (r) => {
+    const snip = String(r.preview || r.match?.snippet || '').replace(/\s+/g, ' ').trim();
+    const badge = r.matches > 1 ? `<span class="badge">${r.matches} совп.</span>` : '';
+    return `<div class="conv-item search-hit ${state.current?.id === r.id ? 'active' : ''}" data-id="${esc(r.id)}" title="Найдено в переписке — нажмите, чтобы открыть">
+      <div class="conv-title-row">${icon('search', 'search-hit-ic')}<span class="conv-title">${esc(r.title || 'Новый чат')}</span>${badge}</div>
+      <span class="conv-preview">${esc(snip)}${snip ? ' · ' : ''}${esc(relTime(r.updatedAt))}</span>
+    </div>`;
+  };
+  const pinned = list.filter((c) => c.pinned), rest = list.filter((c) => !c.pinned);
+  let html = '';
+  html += pinned.length ? `<div class="conv-group">Закреплённые</div>${pinned.map(itemHtml).join('')}` : '';
+  html += rest.length ? `${pinned.length ? '<div class="conv-group">Чаты</div>' : ''}${rest.map(itemHtml).join('')}` : '';
+  if (remoteActive && remoteHits.length) {
+    html += `<div class="conv-group">${icon('search', 'conv-group-ic')}Найдено в сообщениях</div>${remoteHits.map(hitHtml).join('')}`;
+  }
+  if (!html) {
+    if (q.length >= 2 && (!remoteActive || sr.loading)) {
+      box.innerHTML = `<div class="conv-empty">${icon('loader', 'spin')}Ищем по сообщениям…</div>`;
+    } else {
+      box.innerHTML = `<div class="conv-empty">${state.conversations.length ? 'Ничего не найдено' : 'Пока нет чатов.<br>Начните новый разговор!'}</div>`;
+    }
+    return;
+  }
+  if (remoteActive && sr.loading) html += '<div class="conv-search-note"><span class="spin-ic">⟳</span> Ищем по сообщениям…</div>';
+  box.innerHTML = html;
+}
+
+function scheduleRemoteSearch(raw) {
+  const term = String(raw || '').trim();
+  if (state.searchTimer) { clearTimeout(state.searchTimer); state.searchTimer = null; }
+  const seq = ++state.searchSeq;
+  if (term.length < 2) {
+    state.searchRemote = { q: term, results: [], loading: false, error: false };
+    return;
+  }
+  state.searchRemote = { ...(state.searchRemote || {}), q: term, loading: true, error: false };
+  renderConvList();
+  state.searchTimer = setTimeout(async () => {
+    state.searchTimer = null;
+    try {
+      const r = await api(`/api/conversations/search?q=${encodeURIComponent(term)}&limit=30`, { timeoutMs: 9000 });
+      if (seq !== state.searchSeq) return;
+      state.searchRemote = { q: term, results: Array.isArray(r?.results) ? r.results : [], loading: false, error: false };
+    } catch {
+      if (seq !== state.searchSeq) return;
+      state.searchRemote = { q: term, results: [], loading: false, error: true };
+    }
+    renderConvList();
+  }, 260);
 }
 
 function updateConvSummary() {
@@ -1511,6 +1857,7 @@ async function openConversation(id) {
     state.live = null;
     state.liveStatus = null;
     try { localStorage.setItem('nexus.lastConv', id); } catch { /* ignore */ }
+    if (astralNativeAvailable()) astralNative('configure', { visibleConversation: id }).catch(() => {});
     if (findModel(conversation.model)) {
       state.currentModel = { providerId: conversation.model.providerId, modelId: conversation.model.modelId };
       try { localStorage.setItem('nexus.lastModel', JSON.stringify(state.currentModel)); } catch { /* ignore */ }
@@ -1540,6 +1887,7 @@ async function newChat() {
     state.renderLimit = 16;
     state.live = null;
     try { localStorage.setItem('nexus.lastConv', conversation.id); } catch { /* ignore */ }
+    if (astralNativeAvailable()) astralNative('configure', { visibleConversation: conversation.id }).catch(() => {});
     state.conversations.unshift({ id: conversation.id, title: conversation.title, createdAt: conversation.createdAt, updatedAt: conversation.updatedAt, model: conversation.model, pinned: false, messageCount: 0, preview: '' });
     renderAll();
     renderConvList();
@@ -1793,10 +2141,10 @@ function findLiveToolCall(id) {
   return (state.live.draft?.toolCalls || []).find((x) => x.id === id) || null;
 }
 
-let draftRaf = null, draftTimer = null, draftLastAt = 0;
+let draftRaf = null, draftTimer = null, draftLastAt = 0, draftReasoningDirty = false;
 function scheduleDraftDelta() {
   if (draftRaf || draftTimer) return;
-  // Не чаще ~12 раз в секунду: длинный markdown не обязан перерисовываться на каждый кадр
+  // Не чаще ~12 раз в секунду: длинный markdown/размышления не обязаны перерисовываться на каждый кадр
   const wait = Math.max(0, 80 - (performance.now() - draftLastAt));
   draftTimer = setTimeout(() => {
     draftTimer = null;
@@ -1808,31 +2156,45 @@ function scheduleDraftDelta() {
   }, wait);
 }
 
+function draftReasoningDisplay(d) {
+  const segs = state.live?.segments || [];
+  const raw = [...segs.map((s) => s.reasoning || ''), d.reasoning || ''].filter(Boolean).join('\n\n');
+  const MAX = 12000;
+  return raw.length > MAX ? `… (показаны последние ${MAX.toLocaleString('ru-RU')} из ${raw.length.toLocaleString('ru-RU')} симв.)\n${raw.slice(-MAX)}` : raw;
+}
+
 function flushDraftDelta() {
   const d = state.live?.draft;
   if (!d) return;
   const msgEl = document.querySelector('#live-run .msg.draft');
   if (!msgEl) { if (state.live) updateLiveRunDom(); return; }
   const md = msgEl.querySelector('[data-draft-md]');
-  if (!md) { if (d.content) updateLiveRunDom(); return; }
-  const body = d.content.length > 24000 ? `…\n${d.content.slice(-16000)}` : d.content;
-  md.innerHTML = renderMarkdown(body);
-  enhanceRich(md, { light: true });
+  if (md && d.content) {
+    const body = d.content.length > 24000 ? `…\n${d.content.slice(-16000)}` : d.content;
+    md.innerHTML = renderMarkdown(body);
+    enhanceRich(md, { light: true });
+  } else if (d.content && !md) {
+    updateLiveRunDom();
+    return;
+  }
+  if (draftReasoningDirty) {
+    draftReasoningDirty = false;
+    const rb = msgEl.querySelector('.reasoning-body');
+    if (rb) rb.textContent = draftReasoningDisplay(d);
+  }
   const dots = msgEl.querySelector('.typing-dots');
-  if (dots) dots.remove();
+  if (dots && (d.reasoning || d.content)) dots.remove();
   scrollToBottom(false);
 }
 
 function updateDraftReasoning() {
+  draftReasoningDirty = false;
   const d = state.live?.draft;
   if (!d) return;
   const msgEl = document.querySelector('#live-run .msg.draft');
   if (!msgEl) return;
   const rb = msgEl.querySelector('.reasoning-body');
-  if (rb) {
-    const segs = state.live.segments || [];
-    rb.textContent = [...segs.map((s) => s.reasoning || ''), d.reasoning].filter(Boolean).join('\n\n');
-  }
+  if (rb) rb.textContent = draftReasoningDisplay(d);
   const dots = msgEl.querySelector('.typing-dots');
   if (dots && (d.reasoning || d.content)) dots.remove();
   scrollToBottom(false);
@@ -1907,7 +2269,10 @@ function handleChatEvent(ev) {
       const d = state.live.draft || (state.live.draft = emptyDraft());
       const first = !d.reasoning;
       d.reasoning += ev.text || '';
-      if (first) scheduleLiveRunUpdate(); else updateDraftReasoning();
+      // Храним и показываем хвост длинных размышлений: DOM не должен пухнуть от сотен КБ текста
+      if (d.reasoning.length > 150000) d.reasoning = `…\n${d.reasoning.slice(-140000)}`;
+      if (first) scheduleLiveRunUpdate();
+      else { draftReasoningDirty = true; scheduleDraftDelta(); }
       break;
     }
     case 'tool_call': {
@@ -3244,15 +3609,23 @@ function openTerminalFor(serverId) {
 /* ============================================================
  *  Модальное окно настроек
  * ============================================================ */
-const settingsState = { tab: 'providers', editing: null, form: null, formTitle: '' };
+const settingsState = { tab: 'providers', editing: null, form: null, formTitle: '', search: '', memEditId: null };
+const SETTINGS_GROUPS = [
+  { id: 'ai', label: 'Модели и агенты' },
+  { id: 'connect', label: 'Подключения' },
+  { id: 'system', label: 'Система' },
+];
 const SETTINGS_TABS = [
-  { id: 'providers', label: 'Провайдеры', title: 'Провайдеры и модели', icon: 'sparkles' },
-  { id: 'ssh', label: 'SSH', title: 'SSH-серверы', icon: 'server' },
-  { id: 'mcp', label: 'MCP', title: 'MCP-серверы', icon: 'plug' },
-  { id: 'plugins', label: 'Плагины', title: 'Плагины', icon: 'puzzle' },
-  { id: 'prompts', label: 'Промпты', title: 'Промпты', icon: 'message' },
-  { id: 'agents', label: 'Агенты', title: 'Агенты', icon: 'bot' },
-  { id: 'general', label: 'Общие', title: 'Общие настройки', icon: 'sliders' },
+  { id: 'providers', label: 'Провайдеры', title: 'Провайдеры и модели', icon: 'sparkles', group: 'ai', desc: 'API-подключения, ключи, списки моделей и статистика обращений.' },
+  { id: 'agents', label: 'Агенты', title: 'Агенты', icon: 'bot', group: 'ai', desc: 'Профили поведения со своим системным промптом для разных задач.' },
+  { id: 'prompts', label: 'Промпты', title: 'Промпты', icon: 'message', group: 'ai', desc: 'Библиотека готовых подсказок, доступная по кнопке «/» в поле ввода.' },
+  { id: 'ssh', label: 'SSH', title: 'SSH-серверы', icon: 'server', group: 'connect', desc: 'Удалённые машины для терминала и выполнения команд агента.' },
+  { id: 'mcp', label: 'MCP', title: 'MCP-серверы', icon: 'plug', group: 'connect', desc: 'Внешние инструменты и данные по Model Context Protocol.' },
+  { id: 'plugins', label: 'Плагины', title: 'Плагины', icon: 'puzzle', group: 'connect', desc: 'Расширения сервера Astral, которые добавляют агенту новые инструменты.' },
+  { id: 'notifications', label: 'Уведомления', title: 'Уведомления и звук', icon: 'bell', group: 'system', desc: 'Системные уведомления об ответах, ошибках и автономной работе, звук и поведение в открытом чате.' },
+  { id: 'device', label: 'Устройство', title: 'Управление устройством', icon: 'smartphone', group: 'system', desc: 'Команды root/shell на Android через фоновый мост APK, проверка root и журнал выполнения.' },
+  { id: 'memory', label: 'Память', title: 'Долговременная память', icon: 'database', group: 'system', desc: 'Факты и заметки, которые агент помнит между чатами и учитывает в ответах.' },
+  { id: 'general', label: 'Общие', title: 'Общие настройки', icon: 'sliders', group: 'system', desc: 'Интерфейс, поведение агента, контекст, веб-поиск, устойчивость стрима и доступ к серверу.' },
 ];
 
 function openSettings(tab = 'providers') {
@@ -3262,13 +3635,19 @@ function openSettings(tab = 'providers') {
   settingsState.editing = null;
   settingsState.form = null;
   settingsState.formTitle = '';
+  settingsState.search = '';
+  settingsState.memEditId = null;
   renderSettingsModal();
+  if (settingsState.tab === 'providers') loadModelStats().catch(() => {});
+  if (settingsState.tab === 'notifications') refreshNotifyPermission().then(() => { if ($('#settings-overlay') && settingsState.tab === 'notifications') renderSettingsModal({ keepScroll: true }); }).catch(() => {});
+  if (settingsState.tab === 'device') refreshDeviceState().catch(() => {});
+  if (settingsState.tab === 'memory') refreshMemories().catch(() => {});
 }
 
 function closeSettings() {
   const o = $('#settings-overlay');
   if (o) animateModalClose(o);
-  settingsState.editing = null; settingsState.form = null; settingsState.formTitle = '';
+  settingsState.editing = null; settingsState.form = null; settingsState.formTitle = ''; settingsState.memEditId = null;
 }
 
 function showSettingsError(msg) {
@@ -3290,8 +3669,41 @@ function settingsCounts() {
     mcp: `${connected}/${(d.mcpServers || []).length}`,
     plugins: `${pluginsOn}/${(d.pluginsList || []).length}`,
     prompts: (d.prompts || []).length,
+    notifications: d.settings?.notifications?.enabled === false ? 'выкл' : '',
+    device: state.deviceState?.online ? String(state.deviceState.online) : '',
+    memory: (d.memories || []).length || '',
     general: '',
   };
+}
+
+function settingsFooterHtml() {
+  if (settingsState.editing !== null) return '';
+  let btn = '';
+  if (settingsState.tab === 'general') btn = `<button class="btn primary" data-action="save-general">${icon('check')}Сохранить настройки</button>`;
+  else if (settingsState.tab === 'notifications') btn = `<button class="btn primary" data-action="save-notifications">${icon('check')}Сохранить уведомления</button>`;
+  else if (settingsState.tab === 'device') btn = `<button class="btn primary" data-action="save-device">${icon('check')}Сохранить настройки устройства</button>`;
+  else if (settingsState.tab === 'memory') btn = `<button class="btn primary" data-action="save-memory-settings">${icon('check')}Сохранить настройки памяти</button>`;
+  if (!btn) return '';
+  return `<div class="settings-footer"><span class="settings-footer-hint">${icon('info')}Изменения применяются на сервере Astral</span><div class="settings-footer-actions">${btn}</div></div>`;
+}
+
+function filterSettingsNav() {
+  const q = (settingsState.search || '').trim().toLowerCase();
+  const nav = $('#settings-overlay .settings-nav');
+  if (!nav) return;
+  $$('.settings-nav-group-wrap', nav).forEach((wrap) => {
+    let any = false;
+    $$('.nav-item', wrap).forEach((btn) => {
+      const tab = SETTINGS_TABS.find((t) => t.id === btn.dataset.tab);
+      const hay = tab ? `${tab.label} ${tab.title} ${tab.desc || ''}`.toLowerCase() : '';
+      const ok = !q || hay.includes(q);
+      btn.classList.toggle('hidden', !ok);
+      if (ok) any = true;
+    });
+    wrap.classList.toggle('hidden', !any);
+  });
+  const visibleCount = $$('.nav-item:not(.hidden)', nav).length;
+  $('#settings-nav-empty')?.classList.toggle('hidden', !(q && visibleCount === 0));
 }
 
 function renderSettingsModal({ keepScroll = false } = {}) {
@@ -3310,23 +3722,36 @@ function renderSettingsModal({ keepScroll = false } = {}) {
   const tabMeta = SETTINGS_TABS.find((t) => t.id === settingsState.tab) || SETTINGS_TABS[0];
   const isEditing = settingsState.editing !== null;
   const title = isEditing ? settingsState.formTitle : (state.data.tokenFromEnv && settingsState.tab === 'general' ? 'Общие' : (tabMeta.title || tabMeta.label));
-  const nav = SETTINGS_TABS.map((t) => `<button class="nav-item ${settingsState.tab === t.id ? 'active' : ''}" data-action="settings-tab" data-tab="${t.id}">${icon(t.icon)}<span>${t.label}</span>${counts[t.id] !== '' ? `<span class="nav-count">${esc(String(counts[t.id] ?? ''))}</span>` : ''}</button>`).join('');
+  const nav = SETTINGS_GROUPS.map((g) => {
+    const tabs = SETTINGS_TABS.filter((t) => t.group === g.id);
+    if (!tabs.length) return '';
+    return `<div class="settings-nav-group-wrap" data-group="${g.id}">
+      <div class="settings-nav-group">${esc(g.label)}</div>
+      <div class="settings-nav-items">${tabs.map((t) => `<button class="nav-item ${settingsState.tab === t.id ? 'active' : ''}" data-action="settings-tab" data-tab="${t.id}" title="${esc(t.desc || t.title || t.label)}">${icon(t.icon)}<span>${t.label}</span>${counts[t.id] !== '' && counts[t.id] !== undefined ? `<span class="nav-count">${esc(String(counts[t.id] ?? ''))}</span>` : ''}</button>`).join('')}</div>
+    </div>`;
+  }).join('');
   overlay.innerHTML = `<div class="modal-card settings-modal" role="dialog" aria-modal="true">
-    <div class="settings-nav">
-      <div class="settings-nav-head"><span>Настройки</span></div>
-      ${nav}
-      <div class="settings-nav-foot">Astral AI 1.0.0<br>Сервер: <code>${esc(state.serverBase || location.host)}</code></div>
-    </div>
+    <aside class="settings-nav">
+      <div class="settings-nav-head"><span>Настройки</span><span class="settings-nav-ver">Astral</span></div>
+      <div class="settings-nav-search"><span data-icon="search"></span><input id="settings-search" type="search" placeholder="Поиск раздела…" value="${esc(settingsState.search || '')}" autocomplete="off" spellcheck="false"></div>
+      <div class="settings-nav-list" id="settings-nav-list">${nav}<div class="settings-nav-empty hidden" id="settings-nav-empty">Раздел не найден</div></div>
+      <div class="settings-nav-foot">Astral AI 1.0.19<br>Сервер: <code>${esc(state.serverBase || location.host)}</code></div>
+    </aside>
     <div class="settings-content">
       <div class="settings-content-head">
         ${isEditing ? `<button class="icon-btn" data-action="settings-back" title="Назад к списку">${icon('arrow-left')}</button>` : ''}
-        <h2>${esc(title)}</h2>
+        <div class="settings-head-text">
+          <h2>${esc(title)}</h2>
+          ${!isEditing && tabMeta.desc && !(state.data.tokenFromEnv && settingsState.tab === 'general') ? `<p class="settings-tab-desc">${esc(tabMeta.desc)}</p>` : ''}
+        </div>
         <button class="icon-btn" data-action="close-settings" title="Закрыть (Esc)">${icon('x')}</button>
       </div>
       <div class="settings-scroll" id="settings-body">${renderSettingsBody()}</div>
+      ${settingsFooterHtml()}
     </div>
   </div>`;
   hydrateIcons(overlay);
+  filterSettingsNav();
   if (keepScroll && prevScroll) { const b = $('#settings-body'); if (b) b.scrollTop = prevScroll; }
 }
 
@@ -3339,6 +3764,9 @@ function renderSettingsBody() {
     case 'plugins': return pluginsHtml();
     case 'prompts': return settingsState.editing !== null ? promptFormHtml() : promptsHtml();
     case 'agents': return settingsState.editing !== null ? agentFormHtml() : agentsListHtml();
+    case 'notifications': return notificationsHtml();
+    case 'device': return deviceHtml();
+    case 'memory': return memoryHtml();
     case 'general': return generalHtml();
     default: return '';
   }
@@ -3371,6 +3799,38 @@ function providersListHtml() {
     });
   }).join('');
   html += `<button class="btn primary" data-action="add-provider">${icon('plus')}Добавить провайдера</button>`;
+  html += modelStatsHtml();
+  return html;
+}
+
+async function loadModelStats() {
+  try {
+    const r = await api('/api/stats/models', { timeoutMs: 8000 });
+    state.modelStats = r?.providers && typeof r.providers === 'object' ? r.providers : {};
+  } catch {
+    if (!state.modelStats) state.modelStats = {};
+  }
+  if ($('#settings-overlay') && settingsState.tab === 'providers' && settingsState.editing === null) {
+    renderSettingsModal({ keepScroll: true });
+  }
+}
+
+function modelStatsHtml() {
+  let html = `<div class="form-section-title settings-section-row"><span>Статистика обращений к моделям</span><button class="btn sm ghost" data-action="refresh-model-stats">${icon('refresh')}Обновить</button></div>`;
+  const stats = state.modelStats;
+  if (!stats) return html + '<div class="list-empty" style="padding:16px">Загрузка статистики…</div>';
+  const entries = Object.entries(stats);
+  if (!entries.length) return html + '<div class="list-empty" style="padding:16px">Пока нет данных — статистика появится после первых ответов моделей.</div>';
+  const provName = (id) => (state.data?.providers || []).find((p) => p.id === id)?.name || id;
+  html += entries.map(([pid, p]) => {
+    const models = Object.values(p.models || {});
+    const modelsHtml = models.slice(0, 8).map((m) => `<div class="stats-line"><code>${esc(m.modelId || '')}</code><span>${Number(m.requests) || 0} запр.${m.errors ? ` · ${m.errors} ошиб.` : ''} · ${fmtDur(m.avgMs || 0)}</span></div>`).join('');
+    return `<div class="stats-card">
+      <div class="stats-card-head"><strong>${esc(provName(pid))}</strong><span class="badge ${p.errors ? 'amber' : 'green'}">${Number(p.requests) || 0} запросов${p.errors ? ` · ${p.errors} ошибок` : ''}</span></div>
+      <div class="stats-meta"><span>Среднее: ${fmtDur(p.avgMs || 0)}</span><span>Токенов: ${(Number(p.tokens) || 0).toLocaleString('ru-RU')}</span>${p.fallbacks ? `<span>Резерв: ${p.fallbacks}</span>` : ''}${p.lastAt ? `<span>${esc(relTime(p.lastAt))}</span>` : ''}</div>
+      ${modelsHtml}
+    </div>`;
+  }).join('');
   return html;
 }
 
@@ -4078,9 +4538,444 @@ async function deletePrompt(id) {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+/* ---------- Уведомления ---------- */
+function notificationsHtml() {
+  const ns = notifySettings();
+  const perm = state.notifyPerm || 'unknown';
+  const native = astralNativeAvailable();
+  const permLabel = perm === 'granted' ? 'разрешены' : perm === 'denied' ? 'запрещены в системе' : perm === 'unsupported' ? 'не поддерживаются браузером' : 'ещё не запрошены';
+  const permBadge = perm === 'granted' ? '<span class="badge green">разрешены</span>' : perm === 'denied' ? '<span class="badge red">запрещены</span>' : '<span class="badge amber">не запрошены</span>';
+  return `<div class="settings-form">
+    <div class="settings-banner">${icon(native ? 'smartphone' : 'bell')}
+      <div><strong>${native ? 'Android: фоновый мост Astral' : 'Браузер: уведомления на этом устройстве'}</strong>
+      <span>${native
+        ? 'Ответы, ошибки, подтверждения и завершение автономной работы приходят как системные уведомления, даже когда приложение свёрнуто или закрыто. Фоновый мост работает в постоянном уведомлении; звук — мягкий фирменный звон A5→E6.'
+        : 'Пока вкладка открыта, клиент опрашивает сервер, показывает системные уведомления (если разрешены) и играет звук. Для уведомлений при полностью закрытом приложении установите APK Astral и включите фоновый мост.'}</span></div>
+    </div>
+    <div class="form-section-title">Основное</div>
+    <label class="checkbox-row"><input type="checkbox" id="nf-enabled" ${ns.enabled ? 'checked' : ''}> <span class="cb-label">Уведомления об ответах и событиях <span class="muted">— главный выключатель</span></span></label>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 280px"><span>Звук уведомлений</span><select id="nf-sound">
+        <option value="chime" ${ns.sound === 'chime' ? 'selected' : ''}>Фирменный звон (A5 → E6) — рекомендуется</option>
+        <option value="system" ${ns.sound === 'system' ? 'selected' : ''}>Системный звук Android / браузера</option>
+        <option value="none" ${ns.sound === 'none' ? 'selected' : ''}>Без звука</option>
+      </select><span class="field-hint">Звон — две мягкие ноты с плавным затуханием, не резкий.</span></label>
+      <div class="field" style="flex:1"><span>Проверка и разрешение</span>
+        <div class="settings-inline-actions">
+          <button type="button" class="btn sm" data-action="test-notification">${icon('volume')}Проверить звук</button>
+          <button type="button" class="btn sm ghost" data-action="request-notify-permission">${icon('bell')}Разрешить уведомления</button>
+        </div>
+        <span class="field-hint">Разрешение системы: ${esc(permLabel)} ${permBadge}</span>
+      </div>
+    </div>
+    <label class="checkbox-row"><input type="checkbox" id="nf-whenOpen" ${ns.notifyWhenOpen ? 'checked' : ''}> <span class="cb-label">Озвучивать ответы, даже когда этот чат уже открыт <span class="muted">— иначе открытый чат не дублирует уведомление и звук</span></span></label>
+    <label class="checkbox-row"><input type="checkbox" id="nf-hideText" ${ns.hideText ? 'checked' : ''}> <span class="cb-label">Скрывать текст уведомления на экране блокировки <span class="muted">— показывать «Новое уведомление Astral»</span></span></label>
+    <div class="form-section-title">Какие события уведомляют</div>
+    <div class="settings-check-grid">
+      <label class="checkbox-row"><input type="checkbox" id="nf-ev-answer" ${ns.events.answer ? 'checked' : ''}> Ответы ИИ</label>
+      <label class="checkbox-row"><input type="checkbox" id="nf-ev-error" ${ns.events.error ? 'checked' : ''}> Ошибки моделей и инструментов</label>
+      <label class="checkbox-row"><input type="checkbox" id="nf-ev-approval" ${ns.events.approval ? 'checked' : ''}> Запросы подтверждения инструментов</label>
+      <label class="checkbox-row"><input type="checkbox" id="nf-ev-autowork" ${ns.events.autowork ? 'checked' : ''}> Завершение и ошибки автономной работы</label>
+    </div>
+    <div class="panel-note" style="margin-top:14px">${icon('info')} Автономная работа уведомляет о завершении по дедлайну и об ошибках, а не о каждом шаге. В открытом чате при выключенной опции «Озвучивать…» системное уведомление подавляется, чтобы не мешать чтению.</div>
+  </div>`;
+}
+
+async function saveNotifications() {
+  const g = (id) => $('#' + id);
+  const btn = $('[data-action="save-notifications"]');
+  setBusy(btn, true);
+  const payload = {
+    enabled: Boolean(g('nf-enabled')?.checked),
+    sound: g('nf-sound')?.value || 'chime',
+    notifyWhenOpen: Boolean(g('nf-whenOpen')?.checked),
+    hideText: Boolean(g('nf-hideText')?.checked),
+    events: {
+      answer: Boolean(g('nf-ev-answer')?.checked),
+      error: Boolean(g('nf-ev-error')?.checked),
+      approval: Boolean(g('nf-ev-approval')?.checked),
+      autowork: Boolean(g('nf-ev-autowork')?.checked),
+    },
+  };
+  try {
+    const r = await api('/api/settings', { method: 'PATCH', body: { notifications: payload } });
+    state.data.settings = r.settings;
+    await syncNativeBridge();
+    renderSettingsModal({ keepScroll: true });
+    toast('Настройки уведомлений сохранены', 'ok', 1800);
+  } catch (e) {
+    showSettingsError(e.message);
+    toast(e.message, 'err', 5000);
+    setBusy(btn, false);
+  }
+}
+
+/* ---------- Устройство (root/shell через фоновый мост) ---------- */
+async function refreshDeviceState() {
+  try {
+    const [st, cmds] = await Promise.all([
+      api('/api/device/state', { timeoutMs: 8000 }),
+      api('/api/device/commands?limit=25', { timeoutMs: 8000 }),
+    ]);
+    state.deviceState = st || { devices: [], online: 0 };
+    state.deviceCommands = Array.isArray(cmds?.commands) ? cmds.commands : [];
+  } catch { /* оставляем прежние данные */ }
+  if (astralNativeAvailable()) {
+    try { state.nativeStatus = await astralNative('bridgeStatus', {}); } catch { /* ignore */ }
+  }
+  if ($('#settings-overlay') && settingsState.tab === 'device' && settingsState.editing === null) {
+    renderSettingsModal({ keepScroll: true });
+  }
+}
+
+function cmdOutputText(r) {
+  if (!r) return '';
+  const parts = [];
+  if (r.command && r.kind !== 'root') parts.push(`$ ${r.root === false ? '' : 'su -c '}${r.command}`);
+  if (r.stdout) parts.push(r.stdout);
+  if (r.stderr) parts.push(r.stderr);
+  if (r.output && !r.stdout) parts.push(r.output);
+  if (r.error) parts.push(`Ошибка: ${r.error}`);
+  if (r.timedOut) parts.push('Команда остановлена по таймауту');
+  const text = parts.join('\n').trim();
+  return text.length > 6000 ? `${text.slice(0, 6000)}\n… (вывод сокращён)` : text;
+}
+
+function localResultHtml() {
+  const r = state.nativeCmdResult || state.rootResult;
+  if (!r) return '';
+  const isRootCheck = r.kind === 'root';
+  const ok = isRootCheck ? Boolean(r.root) : (r.exitCode === 0 && !r.error && !r.timedOut);
+  const header = isRootCheck
+    ? (r.root ? 'Root-доступ подтверждён' : 'Root-доступ недоступен')
+    : `Команда завершена · код ${r.exitCode ?? '—'}${r.durationMs != null ? ` · ${fmtDur(r.durationMs)}` : ''}`;
+  const out = cmdOutputText(r);
+  return `<div class="device-result ${ok ? 'ok' : 'err'}" id="device-local-result">
+    <div class="device-result-head">${icon(ok ? 'check' : 'alert')}<span>${esc(header)}</span></div>
+    ${out ? `<pre class="tool-pre">${esc(out)}</pre>` : ''}
+  </div>`;
+}
+
+function serverResultHtml() {
+  const r = state.deviceLastResult;
+  if (!r) return '';
+  const status = r.status || (r.error ? 'error' : 'done');
+  const ok = status === 'done' && r.exitCode === 0 && !r.error && !r.timedOut;
+  const header = status === 'queued' ? 'Команда в очереди' : status === 'running' ? 'Команда выполняется…'
+    : r.error && r.exitCode == null ? 'Ошибка запуска' : `Код ${r.exitCode ?? '—'}${r.durationMs != null ? ` · ${fmtDur(r.durationMs)}` : ''}`;
+  const out = cmdOutputText(r);
+  return `<div class="device-result ${ok ? 'ok' : 'err'}" id="device-server-result">
+    <div class="device-result-head">${icon(ok ? 'check' : 'alert')}<span>${esc(header)}</span></div>
+    ${out ? `<pre class="tool-pre">${esc(out)}</pre>` : ''}
+  </div>`;
+}
+
+function deviceHtml() {
+  const s = state.data.settings || {};
+  const enabled = s.deviceControlEnabled !== false;
+  const native = astralNativeAvailable();
+  const ns = state.nativeStatus || {};
+  const ds = state.deviceState || { devices: [], online: 0 };
+  const devices = ds.devices || [];
+  const onlineDevices = devices.filter((d) => d.online);
+  const cmds = state.deviceCommands || [];
+  const devName = (id) => devices.find((d) => d.id === id)?.name || id;
+  let html = `<div class="settings-form">
+    <div class="settings-banner">${icon('smartphone')}<div><strong>Управление Android-устройством через фоновый мост</strong>
+      <span>APK Astral поддерживает постоянное соединение с сервером и выполняет команды root (<code>su -c</code>) или обычного shell (<code>sh -c</code>). Агент использует инструменты <code>device_info</code> и <code>device_exec</code> (с подтверждением), а вы можете запускать команды вручную ниже.</span></div></div>
+    <label class="checkbox-row"><input type="checkbox" id="df-enabled" ${enabled ? 'checked' : ''}> <span class="cb-label">Разрешить управление Android-устройством <span class="muted">— выполнение root/shell-команд с сервера и агентом</span></span></label>`;
+
+  if (native) {
+    const rootBadge = ns.root ? '<span class="badge green">root доступен</span>' : '<span class="badge amber">root не проверен</span>';
+    const runBadge = ns.running ? '<span class="badge green">мост активен</span>' : '<span class="badge">мост остановлен</span>';
+    html += `<div class="form-section-title">Это Android-устройство</div>
+    ${itemCard({
+      title: 'Фоновый мост Astral',
+      badges: `${runBadge}${rootBadge}`,
+      sub: `ID устройства: <code>${esc(ns.deviceId || '—')}</code> · Android SDK ${esc(String(ns.sdk ?? '—'))}`,
+      extra: `<div class="field-hint">Мост отвечает за уведомления в фоне и long-poll команд устройства. Остановка моста отключает и то, и другое до следующего запуска.</div>`,
+      actions: `<button class="btn sm" data-action="device-check-root">${icon('shield')}Проверить root</button>` +
+        (ns.running
+          ? `<button class="btn sm danger" data-action="device-bridge-stop">${icon('stop')}Остановить мост</button>`
+          : `<button class="btn sm primary" data-action="device-bridge-start">${icon('play')}Запустить мост</button>`),
+    })}
+    <div class="field-row">
+      <label class="field"><span>Тестовая команда на этом устройстве</span><input id="df-local-command" class="mono" value="id" placeholder="id или getprop ro.product.model" autocomplete="off" spellcheck="false"><span class="field-hint">Выполняется локально в приложении, работает даже без фонового моста.</span></label>
+      <div class="field" style="flex:0 0 150px"><span>От root</span><div class="settings-inline-actions"><label class="checkbox-inline"><input type="checkbox" id="df-local-root" checked> su -c</label></div></div>
+    </div>
+    <div class="form-actions" style="margin-bottom:10px"><button class="btn sm" data-action="device-run-local">${icon('terminal')}Выполнить локально</button></div>
+    ${localResultHtml()}`;
+  } else {
+    html += `<div class="panel-note" style="margin:12px 0 14px">${icon('info')} Вы открыли настройки в браузере. Чтобы управлять Android-устройством, установите APK Astral на телефон, подключитесь к этому серверу и включите фоновый мост — устройство появится в списке ниже. Отсюда можно отправлять ему команды.</div>`;
+  }
+
+  html += `<div class="form-section-title settings-section-row"><span>Команда на подключённом устройстве</span><button class="btn sm ghost" data-action="device-refresh">${icon('refresh')}Обновить</button></div>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 240px"><span>Устройство</span><select id="df-device" ${onlineDevices.length ? '' : 'disabled'}>
+        ${onlineDevices.length ? onlineDevices.map((d) => `<option value="${esc(d.id)}">${esc(d.name || d.id)}${d.model ? ` · ${esc(d.model)}` : ''}${d.root ? ' · root' : ''}</option>`).join('') : '<option value="">Нет устройств на связи</option>'}
+      </select><span class="field-hint">${ds.online ? `На связи: ${ds.online}` : 'Подключённых устройств нет'}</span></label>
+      <label class="field"><span>Команда</span><input id="df-command" class="mono" value="getprop ro.product.model" placeholder="Например: pm list packages -3" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 140px"><span>Таймаут, с</span><input id="df-timeout" type="number" min="1" max="300" value="30"></label>
+      <div class="field" style="flex:0 0 160px"><span>Права</span><div class="settings-inline-actions"><label class="checkbox-inline"><input type="checkbox" id="df-root-srv" checked> root (su)</label></div></div>
+      <div class="field" style="flex:1;justify-content:flex-end"><div class="settings-inline-actions"><button class="btn primary sm" data-action="device-run-server" ${onlineDevices.length ? '' : 'disabled'}>${icon('terminal')}Выполнить на устройстве</button></div></div>
+    </div>
+    ${serverResultHtml()}
+    <div class="form-section-title">Подключённые устройства</div>`;
+  if (!devices.length) {
+    html += '<div class="list-empty">Пока нет зарегистрированных Android-устройств.<br>Установите APK Astral, подключитесь к серверу и откройте этот раздел — фоновый мост зарегистрирует устройство автоматически.</div>';
+  } else {
+    html += devices.map((d) => itemCard({
+      title: esc(d.name || d.id),
+      badges: `${d.online ? '<span class="badge green">на связи</span>' : '<span class="badge">не в сети</span>'}${d.root ? '<span class="badge accent">root</span>' : '<span class="badge amber">без root</span>'}`,
+      sub: `${[d.manufacturer, d.model].filter(Boolean).map(esc).join(' ') || 'Android'}${d.android ? ` · Android ${esc(d.android)}` : ''}${d.sdk ? ` (SDK ${esc(String(d.sdk))})` : ''}`,
+      extra: `<div class="field-hint"><code>${esc(d.id)}</code>${d.lastSeen ? ` · был(а) в сети ${esc(relTime(new Date(d.lastSeen).toISOString()))}` : ''}</div>`,
+    })).join('');
+  }
+  html += `<div class="form-section-title">Журнал команд</div>`;
+  if (!cmds.length) {
+    html += '<div class="list-empty" style="padding:16px">Команды ещё не выполнялись.</div>';
+  } else {
+    html += cmds.map((c) => {
+      const st = c.status || 'queued';
+      const ok = st === 'done' && c.exitCode === 0 && !c.error && !c.timedOut;
+      const stLabel = st === 'queued' ? 'в очереди' : st === 'running' ? 'выполняется' : st === 'done' ? (c.exitCode === 0 ? 'готово' : `код ${c.exitCode}`) : st === 'timeout' ? 'таймаут' : 'ошибка';
+      const stCls = ok ? 'green' : (st === 'queued' || st === 'running') ? 'accent' : 'red';
+      const srcLabel = c.source === 'agent' ? 'агент' : c.source === 'api' ? 'API' : 'вручную';
+      const out = cmdOutputText(c);
+      return itemCard({
+        title: `<code>${esc(String(c.command || '').slice(0, 140))}</code>`,
+        badges: `<span class="badge ${stCls}">${esc(stLabel)}</span>${c.root ? '<span class="badge accent">root</span>' : '<span class="badge">shell</span>'}<span class="badge">${esc(srcLabel)}</span>`,
+        sub: `${esc(devName(c.deviceId))} · ${esc(relTime(c.createdAt ? new Date(c.createdAt).toISOString() : ''))}${c.durationMs != null ? ` · ${esc(fmtDur(c.durationMs))}` : ''}`,
+        extra: out ? `<pre class="tool-pre cmd-output">${esc(out.slice(0, 3500))}${out.length > 3500 ? '\n…' : ''}</pre>` : '',
+      });
+    }).join('');
+  }
+  html += '</div>';
+  return html;
+}
+
+async function saveDeviceSettings() {
+  const btn = $('[data-action="save-device"]');
+  setBusy(btn, true);
+  const payload = { deviceControlEnabled: Boolean($('#df-enabled')?.checked) };
+  try {
+    const r = await api('/api/settings', { method: 'PATCH', body: payload });
+    state.data.settings = r.settings;
+    await syncNativeBridge();
+    await refreshDeviceState().catch(() => {});
+    renderSettingsModal({ keepScroll: true });
+    toast(payload.deviceControlEnabled ? 'Управление устройством включено' : 'Управление устройством отключено', 'ok', 2000);
+  } catch (e) {
+    showSettingsError(e.message);
+    toast(e.message, 'err', 5000);
+    setBusy(btn, false);
+  }
+}
+
+async function deviceCheckRoot(btn) {
+  if (!astralNativeAvailable()) return;
+  setBusy(btn, true);
+  try {
+    const r = await astralNative('checkRoot', {});
+    state.rootResult = { kind: 'root', root: Boolean(r?.root), exitCode: r?.exitCode, output: r?.output || '', error: r?.error || '' };
+    state.nativeCmdResult = null;
+    try { state.nativeStatus = await astralNative('bridgeStatus', {}); } catch { /* ignore */ }
+    renderSettingsModal({ keepScroll: true });
+    toast(r?.root ? 'Root-доступ подтверждён' : 'Root-доступ недоступен (проверьте su/Magisk)', r?.root ? 'ok' : 'warn', 3000);
+  } catch (e) {
+    state.rootResult = { kind: 'root', root: false, output: '', error: e.message || String(e) };
+    renderSettingsModal({ keepScroll: true });
+    toast('Не удалось проверить root: ' + (e.message || e), 'err', 5000);
+  }
+}
+
+async function deviceRunLocal(btn) {
+  if (!astralNativeAvailable()) return;
+  const command = ($('#df-local-command')?.value || '').trim();
+  const root = Boolean($('#df-local-root')?.checked);
+  if (!command) { toast('Введите команду', 'warn'); return; }
+  setBusy(btn, true);
+  try {
+    const r = await astralNative('runCommand', { command, root, timeoutSec: 30 });
+    state.nativeCmdResult = { kind: 'cmd', command, root, exitCode: r?.exitCode, stdout: r?.stdout || '', stderr: r?.stderr || '', error: r?.error || '', timedOut: Boolean(r?.timedOut), durationMs: r?.durationMs };
+    state.rootResult = null;
+    renderSettingsModal({ keepScroll: true });
+    if (r?.exitCode === 0 && !r?.error) toast('Команда выполнена', 'ok', 1800);
+    else toast(r?.error || `Команда завершилась с кодом ${r?.exitCode ?? '—'}`, 'warn', 3500);
+  } catch (e) {
+    state.nativeCmdResult = { kind: 'cmd', command, root, exitCode: -1, stdout: '', stderr: '', error: e.message || String(e), timedOut: false };
+    renderSettingsModal({ keepScroll: true });
+    toast('Ошибка выполнения: ' + (e.message || e), 'err', 5000);
+  }
+}
+
+async function deviceRunServer(btn) {
+  if (!astralNativeAvailable() && !(state.deviceState?.online)) { /* всё равно пробуем — устройство может появиться */ }
+  const deviceId = $('#df-device')?.value || '';
+  const command = ($('#df-command')?.value || '').trim();
+  const root = Boolean($('#df-root-srv')?.checked);
+  const timeoutSec = Math.max(1, Math.min(300, Number($('#df-timeout')?.value) || 30));
+  if (!command) { toast('Введите команду', 'warn'); return; }
+  setBusy(btn, true);
+  try {
+    const r = await api('/api/device/exec', {
+      method: 'POST',
+      body: { deviceId: deviceId || null, command, root, timeoutSec },
+      timeoutMs: (timeoutSec + 15) * 1000,
+    });
+    state.deviceLastResult = r?.command || null;
+    await refreshDeviceState().catch(() => {});
+    renderSettingsModal({ keepScroll: true });
+    const c = state.deviceLastResult;
+    if (c?.status === 'done' && c.exitCode === 0) toast('Команда выполнена на устройстве', 'ok', 2000);
+    else toast(c?.error || `Команда завершилась с кодом ${c?.exitCode ?? '—'}`, 'warn', 4000);
+  } catch (e) {
+    state.deviceLastResult = { command, root, status: 'error', error: e.message || String(e), exitCode: null };
+    renderSettingsModal({ keepScroll: true });
+    toast('Не удалось выполнить: ' + (e.message || e), 'err', 6000);
+  }
+}
+
+async function deviceBridgeStart(btn) {
+  setBridgeEnabled(true);
+  setBusy(btn, true);
+  try {
+    await syncNativeBridge({ restart: true });
+    renderSettingsModal({ keepScroll: true });
+    toast('Фоновый мост запущен', 'ok', 2200);
+  } catch (e) { toast('Не удалось запустить мост: ' + (e.message || e), 'err', 5000); setBusy(btn, false); }
+}
+
+async function deviceBridgeStop(btn) {
+  setBridgeEnabled(false);
+  setBusy(btn, true);
+  try {
+    await syncNativeBridge();
+    renderSettingsModal({ keepScroll: true });
+    toast('Фоновый мост остановлен', 'ok', 2200);
+  } catch (e) { toast('Не удалось остановить мост: ' + (e.message || e), 'err', 5000); setBusy(btn, false); }
+}
+
+/* ---------- Память ---------- */
+async function refreshMemories() {
+  try {
+    const r = await api('/api/memories', { timeoutMs: 8000 });
+    if (state.data) state.data.memories = Array.isArray(r?.memories) ? r.memories : [];
+  } catch { /* ignore */ }
+  if ($('#settings-overlay') && settingsState.tab === 'memory' && settingsState.editing === null) {
+    renderSettingsModal({ keepScroll: true });
+  }
+}
+
+function memoryHtml() {
+  const s = state.data.settings || {};
+  const enabled = s.memoryEnabled !== false;
+  const list = state.data.memories || [];
+  let html = `<div class="settings-form">
+    <div class="settings-banner">${icon('database')}<div><strong>Что помнит агент</strong>
+      <span>Записи отсюда автоматически добавляются в системный промпт каждого чата и доступны агенту через инструменты <code>memory_save</code>, <code>memory_list</code> и <code>memory_delete</code>. Агент сам сохраняет важные факты о вас и проекте, а вы можете добавлять и исправлять их вручную.</span></div></div>
+    <label class="checkbox-row"><input type="checkbox" id="mf-enabled" ${enabled ? 'checked' : ''}> <span class="cb-label">Использовать долговременную память <span class="muted">— внедрять записи в промпт и разрешить инструменты памяти</span></span></label>
+    <div class="form-section-title">Добавить запись</div>
+    <div class="memory-add">
+      <textarea id="mf-new-text" rows="2" maxlength="800" placeholder="Например: предпочитает краткие ответы и тёмную тему"></textarea>
+      <button class="btn primary sm" data-action="memory-add">${icon('plus')}Добавить</button>
+    </div>
+    <div class="form-section-title settings-section-row"><span>Сохранённые записи</span><button class="btn sm ghost" data-action="memory-refresh">${icon('refresh')}Обновить</button></div>`;
+  if (!list.length) {
+    html += '<div class="list-empty">Память пока пуста.<br>Добавьте факт вручную выше или просто попросите агента запомнить что-то важное.</div>';
+  } else {
+    html += list.map((m) => {
+      const editing = settingsState.memEditId === m.id;
+      const source = m.source === 'agent' ? '<span class="badge accent">агент</span>' : '<span class="badge">вы</span>';
+      if (editing) {
+        return `<div class="memory-item editing">
+          <textarea id="mf-edit-text" rows="2" maxlength="800">${esc(m.text || '')}</textarea>
+          <div class="memory-item-foot"><span class="field-hint">Измените текст и сохраните</span><div class="settings-inline-actions"><button class="btn sm ghost" data-action="memory-cancel-edit">Отмена</button><button class="btn sm primary" data-action="memory-save-edit" data-id="${esc(m.id)}">${icon('check')}Сохранить</button></div></div>
+        </div>`;
+      }
+      return `<div class="memory-item">
+        <div class="memory-text">${esc(m.text || '')}</div>
+        <div class="memory-item-foot"><span class="field-hint">${source}${m.createdAt ? ` · ${esc(relTime(m.createdAt))}` : ''}${m.updatedAt ? ' · изменено' : ''}</span>
+          <div class="settings-inline-actions"><button class="btn sm ghost" data-action="memory-edit" data-id="${esc(m.id)}" title="Изменить">${icon('edit')}</button><button class="btn sm ghost danger" data-action="memory-delete" data-id="${esc(m.id)}" title="Удалить">${icon('trash')}</button></div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+  html += '</div>';
+  return html;
+}
+
+async function saveMemorySettings() {
+  const btn = $('[data-action="save-memory-settings"]');
+  setBusy(btn, true);
+  try {
+    const r = await api('/api/settings', { method: 'PATCH', body: { memoryEnabled: Boolean($('#mf-enabled')?.checked) } });
+    state.data.settings = r.settings;
+    renderSettingsModal({ keepScroll: true });
+    toast('Настройки памяти сохранены', 'ok', 1800);
+  } catch (e) { showSettingsError(e.message); toast(e.message, 'err', 5000); setBusy(btn, false); }
+}
+
+async function memoryAdd(btn) {
+  const ta = $('#mf-new-text');
+  const text = (ta?.value || '').trim();
+  if (!text) { toast('Введите текст записи', 'warn'); return; }
+  setBusy(btn, true);
+  try {
+    const r = await api('/api/memories', { method: 'POST', body: { text } });
+    state.data.memories = Array.isArray(r?.memories) ? r.memories : [];
+    renderSettingsModal({ keepScroll: true });
+    toast('Запись добавлена в память', 'ok', 1800);
+  } catch (e) { toast(e.message, 'err', 5000); setBusy(btn, false); }
+}
+
+async function memorySaveEdit(id, btn) {
+  const text = ($('#mf-edit-text')?.value || '').trim();
+  if (!text) { toast('Введите текст записи', 'warn'); return; }
+  setBusy(btn, true);
+  try {
+    const r = await api(`/api/memories/${encodeURIComponent(id)}`, { method: 'PUT', body: { text } });
+    state.data.memories = Array.isArray(r?.memories) ? r.memories : [];
+    settingsState.memEditId = null;
+    renderSettingsModal({ keepScroll: true });
+    toast('Запись обновлена', 'ok', 1800);
+  } catch (e) { toast(e.message, 'err', 5000); setBusy(btn, false); }
+}
+
+async function memoryDelete(id) {
+  const item = (state.data.memories || []).find((m) => m.id === id);
+  if (!confirm(`Удалить запись из памяти?\n\n«${(item?.text || '').slice(0, 160)}»`)) return;
+  try {
+    const r = await api(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    state.data.memories = Array.isArray(r?.memories) ? r.memories : [];
+    if (settingsState.memEditId === id) settingsState.memEditId = null;
+    renderSettingsModal({ keepScroll: true });
+    toast('Запись удалена', 'ok', 1600);
+  } catch (e) { toast(e.message, 'err', 5000); }
+}
+
 /* ---------- Общие настройки ---------- */
+function fallbackOptionsHtml(fb) {
+  const selected = fb?.providerId && fb?.modelId ? `${fb.providerId}::${fb.modelId}` : '';
+  let html = `<option value="" ${!selected ? 'selected' : ''}>Не использовать резервную модель</option>`;
+  let found = !selected;
+  for (const p of state.data.providers || []) {
+    for (const m of p.models || []) {
+      const val = `${p.id}::${m.id}`;
+      const sel = val === selected;
+      if (sel) found = true;
+      html += `<option value="${esc(val)}" ${sel ? 'selected' : ''}>${esc(p.name || p.id)} — ${esc(m.name || m.id)}</option>`;
+    }
+  }
+  if (!found) html += `<option value="${esc(selected)}" selected>Текущая резервная модель (${esc(selected.replace('::', ' / '))})</option>`;
+  return html;
+}
+
 function generalHtml() {
   const s = state.data.settings || {};
+  const st = s.streaming || {};
   const t = document.documentElement.dataset.theme || s.theme || 'dark';
   return `<div class="settings-form">
     <div class="form-section-title">Интерфейс</div>
@@ -4098,13 +4993,13 @@ function generalHtml() {
       </select></label>
     </div>
     <div class="form-section-title">Агент и инструменты</div>
-    <label class="checkbox-row"><input type="checkbox" id="gf-autoApprove" ${s.autoApproveTools ? 'checked' : ''}> Авто-подтверждение инструментов по умолчанию <span class="muted">(можно переопределить для каждого чата)</span></label>
+    <label class="checkbox-row"><input type="checkbox" id="gf-autoApprove" ${s.autoApproveTools ? 'checked' : ''}> <span class="cb-label">Авто-подтверждение инструментов по умолчанию <span class="muted">(можно переопределить для каждого чата)</span></span></label>
     <label class="checkbox-row"><input type="checkbox" id="gf-showReasoning" ${s.showReasoning !== false ? 'checked' : ''}> Показывать размышления моделей</label>
     <div class="field-row">
       <label class="field"><span>Системный промпт по умолчанию</span><textarea id="gf-defaultSystemPrompt" rows="3" placeholder="Например: Ты — полезный ассистент. Отвечай кратко и по делу.">${esc(s.defaultSystemPrompt || '')}</textarea></label>
     </div>
     <div class="form-section-title">Контекст и память</div>
-    <label class="checkbox-row"><input type="checkbox" id="gf-autoCompact" ${s.autoCompact !== false ? 'checked' : ''}> Автосжатие контекста <span class="muted">(при ~80% лимита модели старые сообщения заменяются резюме; история в чате сохраняется полностью)</span></label>
+    <label class="checkbox-row"><input type="checkbox" id="gf-autoCompact" ${s.autoCompact !== false ? 'checked' : ''}> <span class="cb-label">Автосжатие контекста <span class="muted">(при ~80% лимита модели старые сообщения заменяются резюме; история в чате сохраняется полностью)</span></span></label>
     <div class="field-row">
       <label class="field" style="flex:0 0 220px"><span>Лимит контекста модели (токены)</span><input id="gf-contextWindow" type="number" min="2000" step="1000" value="${esc(s.contextWindow ?? 32000)}"><span class="field-hint">Примерное окно контекста модели: 8 000–32 000 для малых, 128 000+ для больших. Сжатие срабатывает на 80% от этого значения.</span></label>
     </div>
@@ -4123,8 +5018,19 @@ function generalHtml() {
       <label class="field" style="flex:0 0 180px"><span>Температура</span><input id="gf-temperature" type="number" min="0" max="2" step="0.1" value="${esc(s.temperature ?? 0.7)}"></label>
       <label class="field" style="flex:0 0 220px"><span>Макс. токенов ответа</span><input id="gf-maxTokens" type="number" min="256" step="256" value="${esc(s.maxTokens ?? 4096)}"></label>
     </div>
+    <div class="form-section-title">Устойчивость стрима</div>
+    <p class="settings-desc" style="margin-bottom:10px">Защита от зависаний: если провайдер молчит дольше таймаута или модель бесконечно «думает» без ответа, запрос прерывается и один раз повторяется — при настроенной резервной модели на ней.</p>
+    <div class="field-row">
+      <label class="field" style="flex:0 0 170px"><span>Таймаут подключения, с</span><input id="gf-connectTimeout" type="number" min="5" max="300" value="${esc(st.connectTimeoutSec ?? 45)}"></label>
+      <label class="field" style="flex:0 0 170px"><span>Таймаут простоя, с</span><input id="gf-idleTimeout" type="number" min="10" max="600" value="${esc(st.idleTimeoutSec ?? 90)}"><span class="field-hint">Сколько ждать данных от модели без ответа.</span></label>
+      <label class="field" style="flex:0 0 190px"><span>Лимит размышлений, симв.</span><input id="gf-reasoningMaxChars" type="number" min="10000" max="1000000" step="10000" value="${esc(st.reasoningMaxChars ?? 120000)}"><span class="field-hint">Сторож прервёт бесконечные размышления без ответа.</span></label>
+      <label class="field" style="flex:0 0 170px"><span>Таймаут размышлений, с</span><input id="gf-reasoningTimeout" type="number" min="30" max="1800" step="10" value="${esc(st.reasoningTimeoutSec ?? 240)}"></label>
+    </div>
+    <label class="checkbox-row"><input type="checkbox" id="gf-retryOnce" ${st.retryOnce !== false ? 'checked' : ''}> Повторить запрос один раз при обрыве, таймауте или зависании</label>
+    <div class="field-row">
+      <label class="field"><span>Резервная модель на случай сбоя основной</span><select id="gf-fallback">${fallbackOptionsHtml(st.fallback)}</select><span class="field-hint">Используется только при повторе после ошибки или зависания основной модели.</span></label>
+    </div>
     <div class="form-error hidden" id="settings-error"></div>
-    <div class="form-actions"><button class="btn primary" data-action="save-general">${icon('check')}Сохранить настройки</button></div>
 
     <div class="form-section-title" style="margin-top:26px">Доступ к серверу Astral</div>
     <p class="settings-desc" style="margin-bottom:10px">Ключ доступа запрашивается при подключении к серверу (заголовок <code>X-Access-Token</code>). Если ключ задан, без него API и WebSocket-терминал недоступны. Храните ключ в секрете и используйте HTTPS при работе через интернет.</p>
@@ -4162,6 +5068,17 @@ async function saveGeneral() {
     defaultSystemPrompt: g('gf-defaultSystemPrompt')?.value || '',
     temperature: Math.min(2, Math.max(0, Number(g('gf-temperature')?.value) || 0)),
     maxTokens: Math.max(256, Math.round(Number(g('gf-maxTokens')?.value) || 4096)),
+  };
+  const clampNum = (v, min, max, def) => { const n = Number(v); return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : def; };
+  const fbRaw = g('gf-fallback')?.value || '';
+  const fbIdx = fbRaw.indexOf('::');
+  payload.streaming = {
+    connectTimeoutSec: clampNum(g('gf-connectTimeout')?.value, 5, 300, 45),
+    idleTimeoutSec: clampNum(g('gf-idleTimeout')?.value, 10, 600, 90),
+    reasoningMaxChars: clampNum(g('gf-reasoningMaxChars')?.value, 10000, 1000000, 120000),
+    reasoningTimeoutSec: clampNum(g('gf-reasoningTimeout')?.value, 30, 1800, 240),
+    retryOnce: Boolean(g('gf-retryOnce')?.checked),
+    fallback: fbIdx > 0 ? { providerId: fbRaw.slice(0, fbIdx), modelId: fbRaw.slice(fbIdx + 2) } : null,
   };
   const newToken = g('gf-accessToken')?.value.trim();
   if (newToken) payload.accessToken = newToken;
@@ -4267,6 +5184,9 @@ function paletteCommands() {
     { group: 'Настройки', title: 'MCP-серверы', sub: 'Настройки', icon: 'plug', run: () => openSettings('mcp') },
     { group: 'Настройки', title: 'Плагины', sub: 'Настройки', icon: 'puzzle', run: () => openSettings('plugins') },
     { group: 'Настройки', title: 'Промпты', sub: 'Настройки', icon: 'message', run: () => openSettings('prompts') },
+    { group: 'Настройки', title: 'Уведомления и звук', sub: 'Разрешения, звон, события', icon: 'bell', run: () => openSettings('notifications') },
+    { group: 'Настройки', title: 'Управление устройством', sub: 'Root/shell-команды Android', icon: 'smartphone', run: () => openSettings('device') },
+    { group: 'Настройки', title: 'Долговременная память', sub: 'Что агент помнит о вас', icon: 'database', run: () => openSettings('memory') },
     { group: 'Настройки', title: 'Общие настройки', sub: 'Тема, агент, доступ', icon: 'sliders', run: () => openSettings('general') },
     { group: 'Настройки', title: 'Переключить тему оформления', sub: 'Тёмная / светлая', icon: 'moon', run: () => toggleTheme() },
   ];
@@ -4430,11 +5350,46 @@ async function handleAction(action, el, e) {
     case 'settings-tab': {
       const tab = el.dataset.tab;
       if (!SETTINGS_TABS.some((t) => t.id === tab)) break;
-      settingsState.tab = tab; settingsState.editing = null; settingsState.form = null; settingsState.formTitle = '';
+      const prevTab = settingsState.tab;
+      settingsState.tab = tab; settingsState.editing = null; settingsState.form = null; settingsState.formTitle = ''; settingsState.memEditId = null;
+      if (prevTab !== tab) settingsState.search = '';
       renderSettingsModal();
+      if (tab === 'providers') loadModelStats().catch(() => {});
+      if (tab === 'notifications') refreshNotifyPermission().then(() => { if ($('#settings-overlay') && settingsState.tab === 'notifications') renderSettingsModal({ keepScroll: true }); }).catch(() => {});
+      if (tab === 'device') refreshDeviceState().catch(() => {});
+      if (tab === 'memory') refreshMemories().catch(() => {});
       break;
     }
-    case 'settings-back': settingsState.editing = null; settingsState.form = null; settingsState.formTitle = ''; renderSettingsModal(); break;
+    case 'settings-back': settingsState.editing = null; settingsState.form = null; settingsState.formTitle = ''; settingsState.memEditId = null; renderSettingsModal(); break;
+    case 'refresh-model-stats': await loadModelStats(); break;
+    case 'save-notifications': await saveNotifications(); break;
+    case 'test-notification': await testNotificationSound(); break;
+    case 'request-notify-permission': {
+      await requestNotifyPermission();
+      await refreshNotifyPermission();
+      if ($('#settings-overlay') && settingsState.tab === 'notifications') renderSettingsModal({ keepScroll: true });
+      toast(state.notifyPerm === 'granted' ? 'Уведомления разрешены' : 'Разрешение не выдано', state.notifyPerm === 'granted' ? 'ok' : 'warn', 2600);
+      break;
+    }
+    case 'save-device': await saveDeviceSettings(); break;
+    case 'device-refresh': await refreshDeviceState(); break;
+    case 'device-check-root': await deviceCheckRoot(el); break;
+    case 'device-run-local': await deviceRunLocal(el); break;
+    case 'device-run-server': await deviceRunServer(el); break;
+    case 'device-bridge-start': await deviceBridgeStart(el); break;
+    case 'device-bridge-stop': await deviceBridgeStop(el); break;
+    case 'save-memory-settings': await saveMemorySettings(); break;
+    case 'memory-add': await memoryAdd(el); break;
+    case 'memory-edit': {
+      settingsState.memEditId = el.dataset.id || null;
+      renderSettingsModal({ keepScroll: true });
+      requestAnimationFrame(() => { const ta = $('#mf-edit-text'); if (ta) { ta.focus(); try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch { /* ignore */ } } });
+      break;
+    }
+    case 'memory-cancel-edit': settingsState.memEditId = null; renderSettingsModal({ keepScroll: true }); break;
+    case 'memory-save-edit': await memorySaveEdit(el.dataset.id, el); break;
+    case 'memory-delete': await memoryDelete(el.dataset.id); break;
+    case 'memory-refresh': await refreshMemories(); break;
     case 'close-settings': closeSettings(); break;
     case 'add-provider': startProviderForm(null); break;
     case 'edit-provider': { const p = state.data.providers.find((x) => x.id === el.dataset.id); if (p) startProviderForm(p); break; }
@@ -4643,8 +5598,26 @@ function bindEvents() {
   $('#server-url-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); });
   $('#server-token-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-server-connect')?.click(); });
 
-  // Поиск по чатам
-  $('#conv-search')?.addEventListener('input', (e) => { state.search = e.target.value || ''; renderConvList(); });
+  // Поиск по разделам настроек
+  document.addEventListener('input', (e) => {
+    if (e.target?.id === 'settings-search') {
+      settingsState.search = e.target.value || '';
+      filterSettingsNav();
+    }
+  });
+  // Возврат в приложение из уведомления: открываем нужный чат и обновляем видимость для моста
+  window.addEventListener('focus', () => {
+    if (!isNativePlatform()) return;
+    astralNative('configure', { appVisible: true, visibleConversation: state.current?.id || '' }).catch(() => {});
+    checkPendingConversation().catch(() => {});
+  });
+
+  // Поиск по чатам: мгновенно по названиям/превью + полнотекстовый по сообщениям на сервере
+  $('#conv-search')?.addEventListener('input', (e) => {
+    state.search = e.target.value || '';
+    renderConvList();
+    scheduleRemoteSearch(state.search);
+  });
 
   // Композер
   const input = $('#input');
@@ -4717,6 +5690,12 @@ function bindEvents() {
 
   // Свёрнутая вкладка: сеть замирает, ошибки не считаем фатальными
   document.addEventListener('visibilitychange', () => {
+    if (astralNativeAvailable()) {
+      astralNative('configure', {
+        appVisible: document.visibilityState !== 'hidden',
+        visibleConversation: state.current?.id || '',
+      }).catch(() => {});
+    }
     if (document.visibilityState === 'hidden') {
       state.backgroundDrop = true;
       flushTermPending(true);
