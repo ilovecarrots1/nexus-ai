@@ -2,6 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  SAFE_TEMPERATURE_MAX, SAFE_TEMPERATURE_DEFAULT, SAFE_MAX_TOKENS, SAFE_MAX_TOKENS_DEFAULT,
+  clampMaxTokens,
+} from './sanitize.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = process.env.NEXUS_DATA_DIR || path.join(ROOT, 'data');
@@ -131,9 +135,28 @@ export function loadConfig() {
     config = defaultConfig();
     saveConfig();
   }
+  let configDirty = false;
   // Лимит шагов агента убран: чистим устаревший ключ из старых конфигов
   if (config.settings && 'maxToolSteps' in config.settings) {
     delete config.settings.maxToolSteps;
+    configDirty = true;
+  }
+  // Миграция опасных параметров генерации: temperature=2 и max_tokens=100000
+  // вызывали рассыпание речи модели. Возвращаем безопасные значения навсегда.
+  if (config.settings) {
+    const t = Number(config.settings.temperature);
+    if (!Number.isFinite(t) || t < 0 || t > SAFE_TEMPERATURE_MAX) {
+      config.settings.temperature = SAFE_TEMPERATURE_DEFAULT;
+      configDirty = true;
+    }
+    const mt = Number(config.settings.maxTokens);
+    if (!Number.isFinite(mt) || mt < 64 || mt > SAFE_MAX_TOKENS) {
+      config.settings.maxTokens = Number.isFinite(mt) && mt > SAFE_MAX_TOKENS
+        ? clampMaxTokens(mt) : SAFE_MAX_TOKENS_DEFAULT;
+      configDirty = true;
+    }
+  }
+  if (configDirty) {
     try { saveConfig(); } catch { /* ignore */ }
   }
   // Сеяние базовых агентов для существующих конфигов (массив уже есть, но пустой)

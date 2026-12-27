@@ -1,6 +1,6 @@
 // Адаптеры провайдеров LLM: OpenAI-совместимые API, Anthropic, Ollama.
 // Все они отдают поток событий единого вида (см. streamChat).
-import { stripControlChars, sanitizeDeep } from './sanitize.js';
+import { stripControlChars, sanitizeDeep, clampTemperature, clampMaxTokens } from './sanitize.js';
 
 const trimBase = (url) => String(url || '').replace(/\/+$/, '');
 // Последний рубеж перед отправкой модели: NUL и прочие управляющие символы
@@ -347,12 +347,34 @@ async function* streamAnthropic({ provider, model, system, messages, tools, opti
 
 // ---------- Публичный интерфейс ----------
 
+/**
+ * Последний рубеж перед провайдером: температура всегда 0..1, max_tokens в разумных
+ * пределах. Даже если опасное значение пришло из старого конфига, API-запроса или
+ * кеша диалога, модель не получит temperature=2 и не рассыплется в «языковой психоз».
+ */
+export function normalizeSamplingOptions(options = {}) {
+  const out = { ...(options || {}) };
+  if (out.temperature !== undefined && out.temperature !== null) {
+    out.temperature = clampTemperature(out.temperature);
+  }
+  if (out.maxTokens !== undefined && out.maxTokens !== null) {
+    out.maxTokens = clampMaxTokens(out.maxTokens);
+  }
+  if (out.topP !== undefined && out.topP !== null) {
+    const p = Number(out.topP);
+    if (!Number.isFinite(p)) delete out.topP;
+    else out.topP = Math.max(0, Math.min(1, p));
+  }
+  return out;
+}
+
 export async function* streamChat({ provider, model, system, messages, tools, options, signal }) {
   if (!provider) throw new Error('Провайдер не найден');
+  const safeOptions = normalizeSamplingOptions(options);
   if (provider.type === 'anthropic') {
-    yield* streamAnthropic({ provider, model, system, messages, tools, options, signal });
+    yield* streamAnthropic({ provider, model, system, messages, tools, options: safeOptions, signal });
   } else {
-    yield* streamOpenAI({ provider, model, system, messages, tools, options, signal });
+    yield* streamOpenAI({ provider, model, system, messages, tools, options: safeOptions, signal });
   }
 }
 

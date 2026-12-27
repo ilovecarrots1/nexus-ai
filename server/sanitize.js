@@ -89,6 +89,45 @@ export function looksLikeLanguageCollapse(text) {
   return false;
 }
 
+// ---------- Безопасные параметры генерации ----------
+// Температура 2.0 у reasoning-моделей вызывает «языковой психоз»: модель
+// рассыпается в смесь алфавитов и генерирует десятки тысяч токенов мусора.
+// Поэтому выше 1.0 температуру не пропускаем ни в настройках, ни в API,
+// ни перед отправкой провайдеру. Огромный max_tokens тоже ограничиваем.
+export const SAFE_TEMPERATURE_MAX = 1;
+export const SAFE_TEMPERATURE_DEFAULT = 0.7;
+export const SAFE_MAX_TOKENS = 32768;
+export const SAFE_MAX_TOKENS_DEFAULT = 4096;
+export const SAFE_SUMMARY_MAX_CHARS = 12000;
+
+export function clampTemperature(value, fallback = SAFE_TEMPERATURE_DEFAULT) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(SAFE_TEMPERATURE_MAX, n));
+}
+
+export function clampMaxTokens(value, fallback = SAFE_MAX_TOKENS_DEFAULT) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(64, Math.min(SAFE_MAX_TOKENS, Math.round(n)));
+}
+
+/** Годится ли резюме сжатия контекста: не мусор, не утекший вызов инструмента, разумный размер. */
+export function isValidCompactSummary(text) {
+  const s = String(text || '').trim();
+  if (s.length < 20 || s.length > SAFE_SUMMARY_MAX_CHARS) return false;
+  if (looksLikeLanguageCollapse(s)) return false;
+  // Служебные токены моделей (DeepSeek DSML, role/tool_calls и т.п.) в резюме недопустимы
+  if (/DSML/i.test(s)) return false;
+  if (/<\/?[｜|][^>]{0,120}>/.test(s)) return false;
+  if (/[｜|](?:tool_calls?|invoke|parameter)[｜|]?/i.test(s)) return false;
+  if (/<\/?(?:tool_calls?|invoke|parameter|function_calls?)\b/i.test(s)) return false;
+  if (/(?:^|\n)\s*(?:tool_calls?|function_call)\s*:/i.test(s)) return false;
+  return true;
+}
+
 /** Чистит текстовые поля диалога на месте. Возвращает true, если что-то изменилось. */
 export function sanitizeConversation(conv) {
   if (!conv || typeof conv !== 'object') return false;
@@ -100,7 +139,26 @@ export function sanitizeConversation(conv) {
   };
   clean(conv, 'title');
   clean(conv, 'systemPrompt');
-  if (conv.compactCache && typeof conv.compactCache.summary === 'string') clean(conv.compactCache, 'summary');
+  // Старые диалоги могли сохранить опасную температуру/лимит — обнуляем override
+  if (conv.temperature !== undefined && conv.temperature !== null) {
+    const t = Number(conv.temperature);
+    if (!Number.isFinite(t) || t < 0 || t > SAFE_TEMPERATURE_MAX) { conv.temperature = null; changed = true; }
+  }
+  if (conv.maxTokens !== undefined && conv.maxTokens !== null) {
+    const mt = Number(conv.maxTokens);
+    if (!Number.isFinite(mt) || mt > SAFE_MAX_TOKENS) { conv.maxTokens = clampMaxTokens(mt); changed = true; }
+  }
+  if (conv.compactCache && typeof conv.compactCache === 'object') {
+    if (typeof conv.compactCache.summary === 'string') clean(conv.compactCache, 'summary');
+    const msgsLen = Array.isArray(conv.messages) ? conv.messages.length : 0;
+    const upTo = conv.compactCache.upTo;
+    const validCache = isValidCompactSummary(conv.compactCache.summary)
+      && Number.isInteger(upTo) && upTo > 0 && upTo <= msgsLen;
+    if (!validCache) {
+      delete conv.compactCache;
+      changed = true;
+    }
+  }
   const kept = [];
   for (const m of conv.messages || []) {
     if (!m || typeof m !== 'object') { kept.push(m); continue; }

@@ -3007,8 +3007,8 @@ function toggleConvPopover() {
   el.innerHTML = `<div class="conv-pop-inner">
     <div class="field"><span>Системный промпт чата</span><textarea id="cs-system" placeholder="${esc(s.defaultSystemPrompt ? 'По умолчанию — из настроек' : 'Например: Ты — опытный DevOps-инженер…')}">${esc(conv.systemPrompt || '')}</textarea></div>
     <div class="field-row">
-      <label class="field"><span>Температура</span><input id="cs-temp" type="number" min="0" max="2" step="0.1" value="${conv.temperature ?? ''}" placeholder="${esc(s.temperature ?? 0.7)}"></label>
-      <label class="field"><span>Макс. токенов ответа</span><input id="cs-maxtokens" type="number" min="256" step="256" value="${conv.maxTokens ?? ''}" placeholder="${esc(s.maxTokens ?? 4096)}"></label>
+      <label class="field"><span>Температура</span><input id="cs-temp" type="number" min="0" max="1" step="0.1" value="${conv.temperature ?? ''}" placeholder="${esc(s.temperature ?? 0.7)}"><span class="field-hint">Безопасный диапазон 0–1. Выше 1 модель может рассыпаться в смесь языков.</span></label>
+      <label class="field"><span>Макс. токенов ответа</span><input id="cs-maxtokens" type="number" min="64" max="32768" step="256" value="${conv.maxTokens ?? ''}" placeholder="${esc(s.maxTokens ?? 4096)}"><span class="field-hint">До 32 768 токенов.</span></label>
       <label class="field"><span>Раздумия модели</span><select id="cs-reasoning">
         <option value="" ${!conv.reasoningEffort ? 'selected' : ''}>По умолчанию</option>
         <option value="high" ${conv.reasoningEffort === 'high' ? 'selected' : ''}>Высокие — глубокие размышления</option>
@@ -3052,8 +3052,8 @@ async function saveConvSettings() {
   };
   const t = $('#cs-temp')?.value.trim();
   const mt = $('#cs-maxtokens')?.value.trim();
-  patch.temperature = t === '' ? null : Math.min(2, Math.max(0, Number(t)));
-  patch.maxTokens = mt === '' ? null : Math.max(64, Math.round(Number(mt)));
+  patch.temperature = t === '' ? null : Math.min(1, Math.max(0, Number(t)));
+  patch.maxTokens = mt === '' ? null : Math.min(32768, Math.max(64, Math.round(Number(mt))));
   const re = $('#cs-reasoning')?.value || '';
   patch.reasoningEffort = ['high', 'medium', 'low'].includes(re) ? re : null;
   if (Number.isNaN(patch.temperature)) patch.temperature = null;
@@ -5015,8 +5015,8 @@ function generalHtml() {
     </div>
     <div class="form-section-title">Параметры генерации по умолчанию</div>
     <div class="field-row">
-      <label class="field" style="flex:0 0 180px"><span>Температура</span><input id="gf-temperature" type="number" min="0" max="2" step="0.1" value="${esc(s.temperature ?? 0.7)}"></label>
-      <label class="field" style="flex:0 0 220px"><span>Макс. токенов ответа</span><input id="gf-maxTokens" type="number" min="256" step="256" value="${esc(s.maxTokens ?? 4096)}"></label>
+      <label class="field" style="flex:0 0 200px"><span>Температура</span><input id="gf-temperature" type="number" min="0" max="1" step="0.1" value="${esc(s.temperature ?? 0.7)}"><span class="field-hint">0–1. Выше 1 модель начинает смешивать языки и рассыпаться.</span></label>
+      <label class="field" style="flex:0 0 220px"><span>Макс. токенов ответа</span><input id="gf-maxTokens" type="number" min="256" max="32768" step="256" value="${esc(s.maxTokens ?? 4096)}"><span class="field-hint">До 32 768 токенов.</span></label>
     </div>
     <div class="form-section-title">Устойчивость стрима</div>
     <p class="settings-desc" style="margin-bottom:10px">Защита от зависаний: если провайдер молчит дольше таймаута или модель бесконечно «думает» без ответа, запрос прерывается и один раз повторяется — при настроенной резервной модели на ней.</p>
@@ -5066,8 +5066,8 @@ async function saveGeneral() {
       braveApiKey: g('gf-ws-brave')?.value || '',
     },
     defaultSystemPrompt: g('gf-defaultSystemPrompt')?.value || '',
-    temperature: Math.min(2, Math.max(0, Number(g('gf-temperature')?.value) || 0)),
-    maxTokens: Math.max(256, Math.round(Number(g('gf-maxTokens')?.value) || 4096)),
+    temperature: Math.min(1, Math.max(0, Number(g('gf-temperature')?.value) || 0)),
+    maxTokens: Math.min(32768, Math.max(256, Math.round(Number(g('gf-maxTokens')?.value) || 4096))),
   };
   const clampNum = (v, min, max, def) => { const n = Number(v); return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : def; };
   const fbRaw = g('gf-fallback')?.value || '';

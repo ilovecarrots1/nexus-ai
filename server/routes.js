@@ -11,7 +11,7 @@ import * as ssh from './ssh.js';
 import * as notify from './notify.js';
 import * as device from './device.js';
 import * as metrics from './metrics.js';
-import { stripControlChars } from './sanitize.js';
+import { stripControlChars, clampTemperature, clampMaxTokens } from './sanitize.js';
 import { handleChat, resolveApproval, stopChat, getStreamInfo, getStreamSnapshot, subscribeStream, addStreamExtra } from './chat.js';
 import { startAutowork, stopAutowork, getAutoworkStatus } from './autowork.js';
 import { buildRegistry } from './tools.js';
@@ -65,9 +65,12 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     const b = req.body || {};
     const s = cfg.settings;
     const boolKeys = ['autoApproveTools', 'showReasoning', 'sendOnEnter', 'titleGeneration', 'autoCompact', 'deviceControlEnabled', 'memoryEnabled'];
-    const numKeys = ['temperature', 'maxTokens', 'contextWindow'];
     for (const k of boolKeys) if (b[k] !== undefined) s[k] = Boolean(b[k]);
-    for (const k of numKeys) if (b[k] !== undefined && !Number.isNaN(Number(b[k]))) s[k] = Number(b[k]);
+    if (b.temperature !== undefined && Number.isFinite(Number(b.temperature))) s.temperature = clampTemperature(b.temperature);
+    if (b.maxTokens !== undefined && Number.isFinite(Number(b.maxTokens))) s.maxTokens = clampMaxTokens(b.maxTokens);
+    if (b.contextWindow !== undefined && Number.isFinite(Number(b.contextWindow))) {
+      s.contextWindow = Math.max(2000, Math.min(2000000, Math.round(Number(b.contextWindow))));
+    }
     if (b.webSearch && typeof b.webSearch === 'object') {
       const w = b.webSearch;
       const cur = s.webSearch || {};
@@ -462,6 +465,12 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
     const patch = {};
     const b = req.body || {};
     for (const k of ['title', 'pinned', 'model', 'systemPrompt', 'autoApprove', 'temperature', 'maxTokens', 'agentId', 'messages', 'usage']) if (b[k] !== undefined) patch[k] = b[k];
+    if (patch.temperature !== undefined) {
+      patch.temperature = (patch.temperature === null || patch.temperature === '') ? null : clampTemperature(patch.temperature);
+    }
+    if (patch.maxTokens !== undefined) {
+      patch.maxTokens = (patch.maxTokens === null || patch.maxTokens === '') ? null : clampMaxTokens(patch.maxTokens);
+    }
     if (['low', 'medium', 'high'].includes(b.reasoningEffort)) patch.reasoningEffort = b.reasoningEffort;
     else if (b.reasoningEffort === null || b.reasoningEffort === '') patch.reasoningEffort = null;
     const conv = store.updateConversation(req.params.id, patch);

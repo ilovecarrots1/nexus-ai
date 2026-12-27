@@ -3,7 +3,10 @@ import { getConversation, saveConversation, saveConversationDeferred } from './s
 import { uid, saveConfig } from './config.js';
 import { streamChat } from './providers.js';
 import { buildRegistry, toolsForLLM } from './tools.js';
-import { stripControlChars, sanitizeDeep, looksLikeLanguageCollapse } from './sanitize.js';
+import {
+  stripControlChars, sanitizeDeep, looksLikeLanguageCollapse,
+  isValidCompactSummary, SAFE_SUMMARY_MAX_CHARS, clampTemperature, clampMaxTokens,
+} from './sanitize.js';
 import { pushNotification } from './notify.js';
 import { recordModelCall } from './metrics.js';
 
@@ -332,31 +335,51 @@ async function maybeCompactContext({ conv, settings, provider, modelId, options,
   while (cut < msgs.length && msgs[cut].role === 'tool') cut++;
   if (cut <= 0 || cut >= msgs.length) return null;
 
-  const cache = (Number.isInteger(conv.compactCache?.upTo) && conv.compactCache.upTo > 0 && conv.compactCache.upTo <= cut)
-    ? conv.compactCache : null;
+  // Кеш используем только если он прошёл проверку: старый «сгоревший» кеш
+  // с языковым мусором или утекшим вызовом инструмента иначе отравлял бы каждый ход.
+  const cacheOk = Number.isInteger(conv.compactCache?.upTo) && conv.compactCache.upTo > 0
+    && conv.compactCache.upTo <= cut && isValidCompactSummary(conv.compactCache.summary);
+  if (conv.compactCache && !cacheOk) {
+    delete conv.compactCache;
+    try { saveConversation(conv); } catch { /* ignore */ }
+  }
+  const cache = cacheOk ? conv.compactCache : null;
 
-  // Материал для резюме: старый кеш + сообщения, которых кеш ещё не покрывает
+  // Материал для резюме: старый чистый кеш + сообщения, которых кеш ещё не покрывает.
+  // Повреждённые сообщения в резюме не попадают.
+  const cleanForSummary = (list) => list
+    .filter((m) => (m.role === 'user' || m.role === 'assistant')
+      && !looksLikeLanguageCollapse(String(m.content || ''))
+      && !looksLikeLanguageCollapse(String(m.reasoning || '')))
+    .map((m) => ({ role: m.role, content: truncate(String(m.content || ''), 4000) }));
   const forSummary = [];
   if (cache) {
     forSummary.push({ role: 'user', content: `[Резюме предыдущей части диалога]\n${cache.summary}` });
-    forSummary.push(...msgs.slice(cache.upTo, cut).filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role, content: truncate(String(m.content || ''), 4000) })));
+    forSummary.push(...cleanForSummary(msgs.slice(cache.upTo, cut)));
   } else {
-    forSummary.push(...msgs.slice(0, cut).filter((m) => m.role === 'user' || m.role === 'assistant')
-      .map((m) => ({ role: m.role, content: truncate(String(m.content || ''), 4000) })));
+    forSummary.push(...cleanForSummary(msgs.slice(0, cut)));
   }
   if (!forSummary.length) return null;
 
   let summary = '';
   try {
     const sys = 'Ты — компрессор контекста. Сожми историю диалога в компактное резюме для передачи другой языковой модели: сохрани задачи, факты, принятые решения, имена файлов и команд, незавершённые дела. Пиши по-русски, только суть, без вступлений. Максимум ~600 слов.';
-    for await (const ev of streamChat({ provider, model: modelId, system: sys, messages: forSummary, options: { ...options, maxTokens: 1000 }, signal })) {
-      if (ev.type === 'text') summary += ev.delta;
+    // Сжатие всегда на низкой температуре: резюме не должно «творить» и рассыпаться.
+    const summaryOptions = { ...options, temperature: 0.2, topP: undefined, maxTokens: 1200 };
+    for await (const ev of streamChat({ provider, model: modelId, system: sys, messages: forSummary, options: summaryOptions, signal })) {
+      if (ev.type === 'text') {
+        summary += stripControlChars(ev.delta || '');
+        if (summary.length > SAFE_SUMMARY_MAX_CHARS * 2) break;
+      }
     }
   } catch { /* сжатие не удалось — работаем без него */ }
-  if (!summary.trim()) return null;
+  const cleanSummary = summary.trim();
+  if (!isValidCompactSummary(cleanSummary)) {
+    // Плохое резюме не сохраняем и не используем: лучше работать без сжатия.
+    return null;
+  }
 
-  conv.compactCache = { summary: summary.trim(), upTo: cut };
+  conv.compactCache = { summary: cleanSummary, upTo: cut };
   try { saveConversation(conv); } catch { /* ignore */ }
 
   return {
@@ -484,13 +507,15 @@ export async function handleChat(req, res, deps, body) {
     if (fp) fallbackModel = { provider: fp, modelId: String(streamCfg.fallback.modelId) };
   }
   const options = {
-    temperature: body.options?.temperature ?? conv.temperature ?? settings.temperature,
+    temperature: clampTemperature(body.options?.temperature ?? conv.temperature ?? settings.temperature, 0.7),
     topP: body.options?.topP,
-    maxTokens: body.options?.maxTokens ?? conv.maxTokens ?? settings.maxTokens,
+    maxTokens: clampMaxTokens(body.options?.maxTokens ?? conv.maxTokens ?? settings.maxTokens, 4096),
     reasoningEffort: body.options?.reasoningEffort ?? conv.reasoningEffort ?? settings.reasoningEffort,
     connectTimeoutMs,
     idleTimeoutMs,
   };
+  // На повтор после языкового сбоя температура принудительно снижается.
+  let attemptOptions = { ...options };
 
   // Автосжатие контекста: если диалог занимает ~80% лимита модели,
   // старые сообщения заменяются резюме (только для отправки модели, история не трогается)
@@ -598,7 +623,7 @@ export async function handleChat(req, res, deps, body) {
 
         try {
           for await (const ev of streamChat({
-            provider: attemptProvider, model: attemptModelId, system, messages: llmMessages(), tools: llmTools, options, signal: attemptCtrl.signal,
+            provider: attemptProvider, model: attemptModelId, system, messages: llmMessages(), tools: llmTools, options: attemptOptions, signal: attemptCtrl.signal,
           })) {
             if (stream.aborted) break;
             if (attemptAbortReason) break;
@@ -660,6 +685,8 @@ export async function handleChat(req, res, deps, body) {
           stepError.code = 'LANGUAGE_COLLAPSE';
           stepError.retryable = true;
           stepError.languageCollapse = true;
+          // Повтор после сбоя — на заведомо спокойной температуре, без top_p-разброса.
+          attemptOptions = { ...attemptOptions, temperature: 0.2, topP: undefined };
         } else if (attemptAbortReason === 'reasoning_timeout' || attemptAbortReason === 'reasoning_limit') {
           stepError = new Error(attemptAbortReason === 'reasoning_limit'
             ? `Модель превысила лимит размышлений (${Math.round(reasoningChars / 1000)} тыс. символов) без ответа`
