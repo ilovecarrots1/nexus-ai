@@ -280,7 +280,8 @@ function buildSystemPrompt(conv, settings, hasTools, cfg) {
   const base = (agent?.profile || '').trim() || (conv.systemPrompt || '').trim() || (settings.defaultSystemPrompt || '').trim();
   if (base) parts.push(base);
   if (agent && (conv.systemPrompt || '').trim()) parts.push(`Дополнительно от пользователя: ${conv.systemPrompt.trim()}`);
-  parts.push(`Текущая дата и время: ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short' })}.`);
+  // Время для модели — всегда МСК (пояс сервера может быть любым, например UTC)
+  parts.push(`Текущая дата и время (МСК): ${new Date().toLocaleString('ru-RU', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Europe/Moscow' })}.`);
   const memOn = settings.memoryEnabled !== false;
   const memories = Array.isArray(cfg?.memories) ? cfg.memories : [];
   if (memOn && memories.length) {

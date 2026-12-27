@@ -386,7 +386,7 @@ export function buildRegistry({ cfg, mcp, plugins }) {
       execute: async () => {
         const list = device.listDevices();
         if (!list.length) return 'Нет зарегистрированных Android-устройств. Установите APK Astral, подключитесь к этому серверу и включите «Настройки → Устройство → Фоновый мост».';
-        return list.map((d) => `- id: ${d.id} | ${d.manufacturer ? d.manufacturer + ' ' : ''}${d.model || d.name} | Android ${d.android || '?'} (SDK ${d.sdk || '?'}) | root: ${d.root === true ? 'да' : d.root === false ? 'нет' : 'неизвестно'} | ${d.online ? 'онлайн' : 'офлайн (последний раз ' + new Date(d.lastSeen || d.registeredAt || Date.now()).toLocaleString('ru-RU') + ')'}`).join('\n');
+        return list.map((d) => `- id: ${d.id} | ${d.manufacturer ? d.manufacturer + ' ' : ''}${d.model || d.name} | Android ${d.android || '?'} (SDK ${d.sdk || '?'}) | root: ${d.root === true ? 'да' : d.root === false ? 'нет' : 'неизвестно'} | ${d.online ? 'онлайн' : 'офлайн (последний раз ' + new Date(d.lastSeen || d.registeredAt || Date.now()).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' }) + ' МСК)'}`).join('\n');
       },
     });
     add({
