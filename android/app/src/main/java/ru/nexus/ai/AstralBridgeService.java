@@ -503,8 +503,6 @@ public class AstralBridgeService extends Service {
                         httpRequest(this, "POST", "/api/device/result", res.toString(), 8000, 15000);
                     } catch (Exception ignored) {}
                 }
-            } catch (InterruptedException ie) {
-                break;
             } catch (Exception e) {
                 long pause = 3000;
                 String m = e.getMessage();
@@ -574,8 +572,6 @@ public class AstralBridgeService extends Service {
                     p.edit().putLong(K_NOTIFY_SINCE, cursor).apply();
                 }
                 try { Thread.sleep(2500); } catch (InterruptedException ie) { break; }
-            } catch (InterruptedException ie) {
-                break;
             } catch (Exception e) {
                 long pause = 4000;
                 String m = e.getMessage();
