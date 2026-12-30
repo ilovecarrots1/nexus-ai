@@ -1351,3 +1351,265 @@ html[data-theme="light"] .settings-nav { background: rgba(255, 255, 255, 0.3); }
 .settings-modal .settings-banner,
 .settings-modal .memory-item,
 .settings-modal .stats-card { background: color-mix(in srgb, var(--bg) 95%, var(--text) 5%); }
+
+
+/* ===== Ход работы (мысль -> действие) и финальный ответ ===== */
+.msg.assistant .msg-body {
+  padding: 14px 16px;
+  border-radius: 22px 22px 22px 8px;
+  background: linear-gradient(165deg, rgba(255,255,255,0.055) 0%, rgba(255,255,255,0.015) 100%), var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-sm);
+}
+html[data-theme="light"] .msg.assistant .msg-body {
+  background: linear-gradient(165deg, rgba(255,255,255,0.85) 0%, rgba(248,248,252,0.72) 100%);
+}
+.msg-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--glass-border) 65%, transparent);
+  font-size: 12.5px;
+}
+.msg-head strong { font-size: 13.5px; font-weight: 650; letter-spacing: -0.01em; }
+.msg-model {
+  color: var(--text-dim);
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--glass-border);
+  font-family: var(--mono);
+}
+
+/* Живой статус хода — компактная капсула с мягким свечением */
+.live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 12%, var(--glass-bg-2)), var(--glass-bg-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--glass-border));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  flex-shrink: 1;
+  overflow: hidden;
+}
+.live-status.done {
+  background: var(--glass-bg-2);
+  border-color: var(--glass-border);
+  color: var(--text-dim);
+}
+.live-status.awaiting {
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+  background: color-mix(in srgb, var(--amber) 14%, var(--glass-bg-2));
+  color: var(--amber);
+}
+.live-status.error {
+  border-color: color-mix(in srgb, var(--red) 50%, transparent);
+  background: color-mix(in srgb, var(--red) 14%, var(--glass-bg-2));
+  color: var(--red);
+}
+
+/* Вкладка «Ход работы» */
+.run-trace {
+  margin: 2px 0 12px;
+  border-radius: 16px;
+  border: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg-elev-2) 85%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+  transition: border-color .2s, box-shadow .2s, background .2s;
+}
+.run-trace.active {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--glass-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.run-trace.awaiting {
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+}
+.run-trace.has-error {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+.run-trace-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background .15s;
+}
+.run-trace-head:hover { background: var(--bg-hover); }
+.rt-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--glass-border);
+  color: var(--text-dim);
+}
+.run-trace.active .rt-ic {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.run-trace.awaiting .rt-ic {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+.run-trace.has-error .rt-ic {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+}
+.rt-ic svg { width: 15px; height: 15px; }
+.rt-titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rt-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+.rt-sub {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rt-count {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--mono);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--glass-border);
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.rt-caret {
+  width: 15px;
+  height: 15px;
+  color: var(--text-faint);
+  flex-shrink: 0;
+  transition: transform .2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.run-trace.open .rt-caret { transform: rotate(90deg); }
+
+.run-trace-body {
+  display: none;
+  padding: 12px 12px 12px 10px;
+  border-top: 1px solid var(--glass-border);
+  background: color-mix(in srgb, var(--bg) 42%, transparent);
+}
+.run-trace.open .run-trace-body {
+  display: block;
+}
+
+/* Последовательный таймлайн: мысль -> действие */
+.trace-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.trace-step {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+.trace-rail {
+  width: 14px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 5px;
+}
+.trace-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--glass-border) 55%, transparent);
+  flex-shrink: 0;
+}
+.trace-step.live .trace-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+.trace-line {
+  width: 2px;
+  flex: 1;
+  min-height: 10px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--glass-border), transparent);
+}
+.trace-step:last-child .trace-line { display: none; }
+
+.trace-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 2px;
+}
+.trace-thought {
+  background: var(--bg-elev-2);
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.trace-thought-text {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.trace-note {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.trace-content .tool-calls {
+  margin: 0;
+  gap: 6px;
+}
+.trace-content .tool-card {
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-elev) 85%, transparent);
+}
+.final-answer {
+  margin-top: 2px;
+  font-size: 14.5px;
+  line-height: 1.68;
+}

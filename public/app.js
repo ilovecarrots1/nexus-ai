@@ -298,7 +298,7 @@ const state = {
   popover: null,
   pendingAttachments: [],
   codeStore: new Map(),
-  ui: { openTools: new Set(), closedTools: new Set(), msgChunks: new Map(), msgFull: new Set() },
+  ui: { openTools: new Set(), closedTools: new Set(), openRuns: new Set(), msgChunks: new Map(), msgFull: new Set() },
   toolStore: new Map(),
   stickBottom: true,
   term: null, fit: null, termWs: null, termConnected: false, termServerId: null, termSelected: null, termDecoder: null,
@@ -1232,8 +1232,8 @@ function updateLongMsgDom(msgKey) {
   enhanceRich(target);
 }
 
-// Ход агента — это ОДНО сообщение: шаги и вызовы инструментов группируются в один блок,
-// как в OpenCode. Дополнения (kind: 'extra') ход не разрывают.
+// Ход агента — это ОДНО сообщение: все мысли и действия объединяются в компактную вкладку «Ход работы»,
+// а финальный ответ всегда остаётся снизу на виду.
 function normalizeRender(messages) {
   const items = [];
   let run = null;
@@ -1254,8 +1254,9 @@ function normalizeRender(messages) {
       const t = toolMap.get(tc.id);
       return { ...tc, result: t?.content, isError: t?.isError, status: t ? (t.status || (t.isError ? 'error' : 'ok')) : (tc.result !== undefined ? tc.status : 'skipped'), durationMs: t?.durationMs };
     });
-    if (!run) run = { kind: 'run', msgs: [], tools: [], index: i, lastIndex: i };
+    if (!run) run = { kind: 'run', msgs: [], steps: [], tools: [], index: i, lastIndex: i };
     run.msgs.push(m);
+    run.steps.push({ msg: m, tools });
     run.tools.push(...tools);
     run.lastIndex = i;
     i = j - 1;
@@ -1283,50 +1284,132 @@ function extraMsgHtml(m) {
   return `<div class="msg user extra-msg"><div class="msg-body"><div class="bubble extra-bubble">${icon('edit')}<span class="extra-label">Дополнение · агент учтёт на ближайшем шаге</span><div class="bubble-text">${esc(m.content || '')}</div></div></div></div>`;
 }
 
-/** Единое сообщение-ход: все шаги агента и инструменты в одном блоке (как в OpenCode). */
+function clipReasoning(text, live) {
+  if (!text) return '';
+  const MAX = 6000;
+  if (text.length <= MAX) return text;
+  return live
+    ? `… (последние ${MAX.toLocaleString('ru-RU')} из ${text.length.toLocaleString('ru-RU')} симв.)\n${text.slice(-MAX)}`
+    : `${text.slice(0, MAX)}\n\n… (сокращено: ${text.length.toLocaleString('ru-RU')} симв.)`;
+}
+
+function runTraceSummary(steps, tools, streaming) {
+  const activeTool = tools.find((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending');
+  const okCount = tools.filter((t) => t.status === 'ok').length;
+  const errCount = tools.filter((t) => t.status === 'error' || t.status === 'denied').length;
+  const parts = [];
+  if (activeTool) {
+    parts.push(activeTool.status === 'awaiting' ? `Ждёт подтверждения: ${activeTool.title || activeTool.name}` : `Выполняется: ${activeTool.title || activeTool.name}`);
+  } else if (streaming) {
+    parts.push(steps.length > 1 ? `Шаг ${steps.length} · размышляет` : 'Размышляет');
+  } else {
+    if (steps.length > 1) parts.push(`${steps.length} ${steps.length < 5 ? 'шага' : 'шагов'}`);
+    if (tools.length) parts.push(`${tools.length} ${tools.length === 1 ? 'действие' : tools.length < 5 ? 'действия' : 'действий'}`);
+    else parts.push('Размышления');
+  }
+  if (errCount) parts.push(`ошибок: ${errCount}`);
+  else if (!streaming && okCount && okCount === tools.length) parts.push('успешно');
+  return parts.join(' · ');
+}
+
+/** Единое сообщение-ход: вкладка «Ход работы» (мысль → действие) и финальный ответ снизу. */
 function assistantRunHtml({ run, streaming = false, live = false, draft = false, canRegenerate = false, canContinue = false }) {
   const msgs = run.msgs || [];
   if (!msgs.length) return '';
+  const steps = run.steps || msgs.map((m) => ({ msg: m, tools: m.toolCalls || [] }));
   const last = msgs[msgs.length - 1];
+  const lastStep = steps[steps.length - 1];
   const model = last.model || (live ? state.currentModel : null);
   const modelLabel = model?.modelId || '';
   const agentName = [...msgs].reverse().find((m) => m.agent)?.agent || 'ИИ';
   const showReasoning = state.data?.settings?.showReasoning !== false;
-  const rawReasoning = msgs.map((m) => m.reasoning || '').filter(Boolean).join('\n\n');
-  const REASONING_SHOW_MAX = 12000;
-  const reasoningText = rawReasoning.length > REASONING_SHOW_MAX
-    ? (live
-      ? `… (показаны последние ${REASONING_SHOW_MAX.toLocaleString('ru-RU')} из ${rawReasoning.length.toLocaleString('ru-RU')} симв.)\n${rawReasoning.slice(-REASONING_SHOW_MAX)}`
-      : (rawReasoning.length > 8000 ? `${rawReasoning.slice(0, 8000)}\n\n… (размышления сокращены: ${rawReasoning.length.toLocaleString('ru-RU')} симв.)` : rawReasoning))
-    : rawReasoning;
-  const hasReasoning = showReasoning && Boolean(reasoningText);
-  const contentMsgs = msgs.filter((m) => m.content);
   const tools = run.tools || [];
-  const hasAny = hasReasoning || contentMsgs.length > 0 || tools.length > 0;
+
+  // Финальный ответ — текст последнего шага, если на нём нет вызовов инструментов
+  const hasFinalAnswer = Boolean(last.content) && !(lastStep?.tools?.length);
+  const finalMsg = hasFinalAnswer ? last : null;
+
+  // Есть ли что складывать во вкладку «Ход работы»
+  const traceSteps = steps.map((st, idx) => {
+    const m = st.msg;
+    const isLast = idx === steps.length - 1;
+    const r = showReasoning ? clipReasoning(m.reasoning || '', live && isLast) : '';
+    const note = (m === finalMsg) ? '' : (m.content || '');
+    const stTools = st.tools || [];
+    return { idx, m, isLast, reasoning: r, note, tools: stTools };
+  }).filter((s) => s.reasoning || s.note || s.tools.length > 0);
+
+  const hasTrace = traceSteps.length > 0;
+  const hasAwaiting = tools.some((t) => t.status === 'awaiting');
+  const hasRunning = tools.some((t) => t.status === 'running' || t.status === 'pending');
+  const hasErr = tools.some((t) => t.status === 'error' || t.status === 'denied');
+  const runKey = live ? 'live' : (msgs[0]?.id || `run-${run.index ?? 0}`);
+  const traceOpen = hasAwaiting || state.ui.openRuns.has(runKey);
+  const hasAny = hasTrace || Boolean(finalMsg);
+
   let h = `<div class="msg assistant ${last.error ? 'error' : ''}${draft ? ' draft' : ''}" data-id="${esc(last.id || '')}">`;
   h += `<div class="avatar">${icon('logo')}</div><div class="msg-body">`;
   h += `<div class="msg-head"><strong>${esc(agentName)}</strong>${modelLabel ? `<span class="msg-model">${esc(modelLabel)}</span>` : ''}`;
-  if (msgs.length > 1) h += `<span class="badge">${msgs.length} ${msgs.length < 5 ? 'шага' : 'шагов'}</span>`;
   if (last.aborted) h += '<span class="badge amber">остановлено</span>';
-  if (live && tools.some((t) => t.status === 'running' || t.status === 'awaiting' || t.status === 'pending')) h += '<span class="badge accent">агент</span>';
+  if (live && (hasRunning || hasAwaiting)) h += '<span class="badge accent">агент</span>';
   h += '</div>';
-  if (hasReasoning) {
-    h += `<div class="reasoning ${streaming ? 'open streaming' : ''}${draft ? ' draft-reasoning' : ''}"><button class="reasoning-toggle" data-action="toggle-reasoning">${icon('chevron-right')}<span class="r-label">Размышления</span></button><div class="reasoning-body">${esc(reasoningText)}</div></div>`;
+
+  if (hasTrace) {
+    const summary = runTraceSummary(steps, tools, streaming);
+    const traceCls = [
+      'run-trace',
+      traceOpen ? 'open' : '',
+      streaming && !finalMsg ? 'active' : '',
+      hasAwaiting ? 'awaiting' : '',
+      hasErr ? 'has-error' : ''
+    ].filter(Boolean).join(' ');
+    const traceIcon = hasAwaiting ? icon('lock') : (streaming && !finalMsg) ? `<span class="spin" style="display:inline-flex">${icon('loader')}</span>` : icon('activity');
+
+    h += `<div class="${traceCls}" data-run-key="${esc(runKey)}">`;
+    h += `<button class="run-trace-head" data-action="toggle-run-trace" data-run-key="${esc(runKey)}">
+      <span class="rt-ic">${traceIcon}</span>
+      <span class="rt-titles">
+        <span class="rt-title">Ход работы</span>
+        <span class="rt-sub">${esc(summary)}</span>
+      </span>
+      ${tools.length ? `<span class="rt-count">${tools.length}</span>` : ''}
+      ${icon('chevron-right', 'rt-caret')}
+    </button>`;
+
+    h += `<div class="run-trace-body">`;
+    if (traceOpen) {
+      h += '<div class="trace-timeline">';
+      for (const s of traceSteps) {
+        h += `<div class="trace-step${s.isLast && streaming ? ' live' : ''}">`;
+        h += `<div class="trace-rail"><span class="trace-dot"></span><span class="trace-line"></span></div>`;
+        h += `<div class="trace-content">`;
+        if (s.reasoning || s.note) {
+          h += `<div class="trace-thought">`;
+          if (s.reasoning) h += `<div class="trace-thought-text${s.isLast && streaming ? ' draft-reasoning-text' : ''}">${esc(s.reasoning)}</div>`;
+          if (s.note) h += `<div class="trace-note md">${renderMarkdown(s.note)}</div>`;
+          h += `</div>`;
+        }
+        if (s.tools.length) h += toolCallsHtml(s.tools);
+        h += `</div></div>`;
+      }
+      h += '</div>';
+    }
+    h += `</div></div>`;
   }
-  for (const m of contentMsgs) {
-    const isDraftMd = draft && streaming && m === last;
-    const msgKey = m.id || `msg-${m.createdAt || ''}-${m.content.length}`;
+
+  if (finalMsg) {
+    const isDraftMd = draft && streaming;
+    const msgKey = finalMsg.id || `msg-${finalMsg.createdAt || ''}-${finalMsg.content.length}`;
     let mdHtml;
     if (isDraftMd && streaming) {
-      // Во время стрима длинный ответ показываем хвостом, чтобы не парсить сотни КБ на каждый дельта-кадр
-      const body = m.content.length > 24000 ? `…\n${m.content.slice(-16000)}` : m.content;
+      const body = finalMsg.content.length > 24000 ? `…\n${finalMsg.content.slice(-16000)}` : finalMsg.content;
       mdHtml = renderMarkdown(body);
     } else {
-      mdHtml = renderLongContentHtml(msgKey, m.content);
+      mdHtml = renderLongContentHtml(msgKey, finalMsg.content);
     }
-    h += `<div class="md ${streaming && m === last ? 'stream-cursor' : ''}" data-msg-key="${esc(msgKey)}"${isDraftMd ? ' data-draft-md="1"' : ''}>${mdHtml}</div>`;
+    h += `<div class="md final-answer ${streaming ? 'stream-cursor' : ''}" data-msg-key="${esc(msgKey)}"${isDraftMd ? ' data-draft-md="1"' : ''}>${mdHtml}</div>`;
   }
-  if (tools.length) h += toolCallsHtml(tools);
+
   if (streaming && !hasAny) h += '<div class="typing-dots"><i></i><i></i><i></i></div>';
   if (last.error) h += `<div class="msg-error">${icon('alert')}<div><strong>Ошибка</strong><br>${esc(last.error)}</div></div>`;
   if (!live) {
@@ -1351,10 +1434,10 @@ function liveRunPayload() {
   const msgs = [...segs];
   if (d) msgs.push(d);
   if (!msgs.length) return null;
+  const steps = msgs.map((m) => ({ msg: m, tools: m.toolCalls || [] }));
   const tools = [];
-  for (const s of segs) tools.push(...(s.toolCalls || []));
-  if (d) tools.push(...(d.toolCalls || []));
-  return { kind: 'run', msgs, tools, lastIndex: -1 };
+  for (const s of steps) tools.push(...s.tools);
+  return { kind: 'run', msgs, steps, tools, lastIndex: -1 };
 }
 
 let liveRunRaf = null;
@@ -2179,8 +2262,8 @@ function flushDraftDelta() {
   }
   if (draftReasoningDirty) {
     draftReasoningDirty = false;
-    const rb = msgEl.querySelector('.reasoning-body');
-    if (rb) rb.textContent = draftReasoningDisplay(d);
+    const rb = msgEl.querySelector('.draft-reasoning-text');
+    if (rb) rb.textContent = clipReasoning(d.reasoning || '', true);
   }
   const dots = msgEl.querySelector('.typing-dots');
   if (dots && (d.reasoning || d.content)) dots.remove();
@@ -2193,8 +2276,8 @@ function updateDraftReasoning() {
   if (!d) return;
   const msgEl = document.querySelector('#live-run .msg.draft');
   if (!msgEl) return;
-  const rb = msgEl.querySelector('.reasoning-body');
-  if (rb) rb.textContent = draftReasoningDisplay(d);
+  const rb = msgEl.querySelector('.draft-reasoning-text');
+  if (rb) rb.textContent = clipReasoning(d.reasoning || '', true);
   const dots = msgEl.querySelector('.typing-dots');
   if (dots && (d.reasoning || d.content)) dots.remove();
   scrollToBottom(false);
@@ -5270,6 +5353,15 @@ function toggleReasoning(btn) {
   if (box) box.classList.toggle('open');
 }
 
+function toggleRunTrace(el) {
+  const key = el.dataset.runKey;
+  if (!key) return;
+  if (state.ui.openRuns.has(key)) state.ui.openRuns.delete(key);
+  else state.ui.openRuns.add(key);
+  if (key === 'live') updateLiveRunDom();
+  else renderMessages();
+}
+
 function toggleToolCard(el) {
   const id = el.dataset.toolId;
   if (!id) return;
@@ -5304,6 +5396,7 @@ async function handleAction(action, el, e) {
     }
     case 'close-modal': animateModalClose(el.closest('.modal-overlay')); break;
     case 'toggle-reasoning': toggleReasoning(el); break;
+    case 'toggle-run-trace': toggleRunTrace(el); break;
     case 'zoom-image': { const img = el.closest('img'); if (img) openImageModal(img.src); break; }
     case 'copy-msg': {
       const m = state.current?.messages?.[Number(el.dataset.index)];
