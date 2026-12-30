@@ -15,6 +15,7 @@ export default {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'Команда для выполнения' },
+          label: { type: 'string', description: 'Короткое имя процесса для статуса в UI (например: «Сборка APK», «Тест скрипта»)' },
           timeout_sec: { type: 'number', description: 'Таймаут в секундах (по умолчанию 60, максимум 600)' },
         },
         required: ['command'],

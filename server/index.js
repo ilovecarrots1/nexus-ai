@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
-import { loadConfig, getConfig, saveConfig, PUBLIC_DIR, PLUGINS_DIR, WORKSPACE_DIR, DATA_DIR } from './config.js';
+import { loadConfig, getConfig, saveConfig, PLUGINS_DIR, WORKSPACE_DIR, DATA_DIR } from './config.js';
 import { PluginManager } from './plugins.js';
 import { McpManager } from './mcp.js';
 import { createRoutes } from './routes.js';
@@ -77,11 +77,7 @@ app.use('/api', createRoutes({ mcp, plugins, workspaceDir: WORKSPACE_DIR }));
 // Возобновляем серверную автономную работу после рестарта, если дедлайн ещё не прошёл
 resumeAutowork({ getConfig, mcp, plugins, workspaceDir: WORKSPACE_DIR });
 
-app.use(express.static(PUBLIC_DIR, { etag: true, maxAge: 0, index: 'index.html' }));
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
-});
+app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
 app.use((err, req, res, next) => {
   console.error('[error]', req.method, req.originalUrl, '-', err.message);

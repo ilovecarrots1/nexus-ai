@@ -9,6 +9,7 @@ import {
 } from './sanitize.js';
 import { pushNotification } from './notify.js';
 import { recordModelCall } from './metrics.js';
+import { startProcess, finishProcess, listProcesses } from './processes.js';
 
 const pendingApprovals = new Map(); // approvalId -> { resolve, conversationId }
 const approvedAlways = new Map(); // conversationId -> Set(toolName)
@@ -204,6 +205,7 @@ export function subscribeStream(conversationId, { afterSeq = 0, onEvent, onStatu
 /** Краткая строка о том, что делает инструмент — для живого статуса. */
 function prettyDetail(name, args) {
   const a = args || {};
+  if (typeof a.label === 'string' && a.label.trim()) return a.label.trim().slice(0, 60);
   for (const k of ['command', 'path', 'file', 'file_path', 'fileName', 'filename', 'query', 'url']) {
     const v = a[k];
     if (typeof v === 'string' && v.trim()) {
@@ -289,7 +291,7 @@ function buildSystemPrompt(conv, settings, hasTools, cfg) {
     parts.push(`Долговременная память пользователя (факты и предпочтения; новое сохраняй инструментом memory_save):\n${list}`);
   }
   if (hasTools) {
-    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты, веб-поиск (web_search), чтение веб-страниц (web_fetch), управление Android-устройством пользователя (device_info, device_exec — при наличии моста), долговременная память (memory_list, memory_save, memory_delete) и поиск по истории чатов (chat_search). Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. Отвечай на языке пользователя.');
+    parts.push('Тебе доступны инструменты (функции): SSH-серверы, MCP-серверы, плагины, агенты, веб-поиск (web_search), чтение веб-страниц (web_fetch), управление Android-устройством пользователя (device_info, device_exec — при наличии моста), долговременная память (memory_list, memory_save, memory_delete) и поиск по истории чатов (chat_search). Используй их, когда это нужно для выполнения запроса, не выдумывай результаты выполнения. Если инструмент вернул ошибку — объясни проблему и предложи решение. При вызове shell-команд (ssh_exec, run_command, device_exec) всегда указывай короткий понятный параметр label (например, «Сборка APK», «Проверка логов», «Статус сервиса») — он отображается пользователю в статусе процессов. Отвечай на языке пользователя.');
   }
   parts.push('Ты можешь оформлять схемы, диаграммы и цепочки мыслей кодовыми блоками ```mermaid (flowchart, sequenceDiagram, mindmap, gantt, timeline, classDiagram, stateDiagram) — они отобразятся пользователю как графика. Используй их для планов, структуры, цепочек «мысль → нить → мысль» и итогов работы.');
   parts.push('Размышляй и пиши ответ на одном языке — языке пользователя. Не смешивай алфавиты и не вставляй случайные символы других письменностей; если заметил сбой речи — коротко переформулируй мысль.');
@@ -844,6 +846,16 @@ export async function handleChat(req, res, deps, body) {
         } else if (!isError) {
           send({ type: 'approval_resolved', toolCallId: tc.id, decision });
           send({ type: 'tool_running', toolCallId: tc.id });
+          const isShellProc = Boolean(parsedArgs?.label || parsedArgs?.command || def.name === 'ssh_exec' || def.name === 'device_exec' || def.name.endsWith('_run_command'));
+          const procEntry = isShellProc ? startProcess({
+            id: tc.id,
+            name: parsedArgs?.label || def.title || def.name,
+            command: parsedArgs?.command || prettyDetail(def.name, parsedArgs),
+            source: def.source || 'shell',
+            target: parsedArgs?.server || parsedArgs?.device || '',
+            conversationId: conv.id,
+          }) : null;
+          if (procEntry) send({ type: 'processes', processes: listProcesses(conv.id) });
           const startedAt = Date.now();
           try {
             output = await def.execute(parsedArgs, { conv, saveConversation, getConfig, plugins, mcp, workspaceDir: deps.workspaceDir });
@@ -855,6 +867,12 @@ export async function handleChat(req, res, deps, body) {
             status = 'error';
           }
           const durationMs = Date.now() - startedAt;
+          if (procEntry) {
+            const codeMatch = /\[exit code:\s*(\d+)\]/i.exec(output || '');
+            const exitCode = codeMatch ? Number(codeMatch[1]) : (isError ? 1 : 0);
+            finishProcess(procEntry.id, { status: isError || exitCode !== 0 ? 'error' : 'done', exitCode, preview: (output || '').slice(0, 300) });
+            send({ type: 'processes', processes: listProcesses(conv.id) });
+          }
           const toolMsg = {
             id: uid(),
             role: 'tool',

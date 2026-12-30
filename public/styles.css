@@ -1613,3 +1613,60 @@ html[data-theme="light"] .msg.assistant .msg-body {
   font-size: 14.5px;
   line-height: 1.68;
 }
+
+
+/* Панель активных процессов/оболочек над полем ввода */
+.proc-bar {
+  max-width: var(--chat-max);
+  margin: 0 auto 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 2px;
+}
+.proc-bar.hidden { display: none; }
+.proc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--glass-bg-2, var(--bg-elev-2));
+  border: 1px solid var(--glass-border, var(--border-strong));
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+}
+.proc-chip.running {
+  border-color: var(--accent-border);
+  background: var(--sheen), var(--accent-soft);
+}
+.proc-chip.done {
+  color: var(--text-dim);
+  opacity: .88;
+}
+.proc-chip.error {
+  border-color: color-mix(in srgb, var(--red, #e5484d) 50%, transparent);
+  background: color-mix(in srgb, var(--red, #e5484d) 12%, var(--bg-elev-2));
+  color: var(--red, #e5484d);
+}
+.proc-ic { display: inline-flex; align-items: center; flex-shrink: 0; }
+.proc-ic svg { width: 12px; height: 12px; }
+.proc-chip.running .proc-ic svg { animation: ls-spin 1.1s linear infinite; }
+.proc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.proc-src {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  opacity: .65;
+  flex-shrink: 0;
+}
+.proc-dur {
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: .75;
+  flex-shrink: 0;
+}

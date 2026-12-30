@@ -11,6 +11,7 @@ import * as ssh from './ssh.js';
 import * as notify from './notify.js';
 import * as device from './device.js';
 import * as metrics from './metrics.js';
+import { listProcesses } from './processes.js';
 import { stripControlChars, clampTemperature, clampMaxTokens } from './sanitize.js';
 import { handleChat, resolveApproval, stopChat, getStreamInfo, getStreamSnapshot, subscribeStream, addStreamExtra } from './chat.js';
 import { startAutowork, stopAutowork, getAutoworkStatus } from './autowork.js';
@@ -563,7 +564,7 @@ export function createRoutes({ mcp, plugins, workspaceDir }) {
   // ----- Живой ход: сервер владеет генерацией, клиенты лишь подписываются -----
   // Статус хода (для опроса при открытии чата / переподключении)
   r.get('/chat/status', (req, res) => {
-    res.json({ stream: getStreamInfo(req.query?.conversationId), autowork: getAutoworkStatus() });
+    res.json({ stream: getStreamInfo(req.query?.conversationId), autowork: getAutoworkStatus(), processes: listProcesses(req.query?.conversationId) });
   });
 
   // Дополнение задания по ходу работы (как «steer» в OpenCode) — модель увидит

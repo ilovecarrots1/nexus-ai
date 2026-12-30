@@ -74,6 +74,7 @@ export function buildRegistry({ cfg, mcp, plugins }) {
         properties: {
           server: serverParam,
           command: { type: 'string', description: 'Shell-команда для выполнения' },
+          label: { type: 'string', description: 'Короткое имя процесса для статуса в UI (например: «Сборка APK», «Проверка логов»)' },
           cwd: { type: 'string', description: 'Рабочий каталог (необязательно)' },
           timeout_sec: { type: 'number', description: 'Таймаут в секундах (по умолчанию 60, максимум 600)' },
         },
@@ -398,6 +399,7 @@ export function buildRegistry({ cfg, mcp, plugins }) {
         properties: {
           device: { type: 'string', description: 'ID или имя устройства (необязательно — если оно одно онлайн)' },
           command: { type: 'string', description: 'Shell-команда для выполнения на Android' },
+          label: { type: 'string', description: 'Короткое имя процесса для статуса в UI (например: «Установка APK», «Проверка логов»)' },
           root: { type: 'boolean', description: 'Выполнить через root (su -c). По умолчанию true' },
           timeout_sec: { type: 'number', description: 'Таймаут в секундах (по умолчанию 30, максимум 300)' },
         },

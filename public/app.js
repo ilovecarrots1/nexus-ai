@@ -287,6 +287,7 @@ const state = {
   abortRequested: false,
   live: null, // { segments: [], draft: {...} }
   liveStatus: null, // живой статус хода от сервера: { status, toolName, detail, since, step }
+  processes: [], // активные и недавние процессы/оболочки
   liveAttach: null, // переподключение к ходу: { convId, abort, token }
   runToken: 0, // владелец текущего живого соединения (защита от гонки finally)
   resumeBusy: false, lastResumeAt: 0,
@@ -395,6 +396,7 @@ async function resumeAfterBackground() {
     let st = null;
     try { st = await api(`/api/chat/status?conversationId=${encodeURIComponent(conv.id)}`, { timeoutMs: 6000 }); } catch { return; }
     if (state.current?.id !== conv.id) return;
+    if (Array.isArray(st?.processes)) { state.processes = st.processes; updateProcBar(); }
     let info = st?.stream || null;
     if (!info?.active && state.streaming) {
       // Ход мог стартовать в тот же момент — короткая перепроверка
@@ -1939,6 +1941,8 @@ async function openConversation(id) {
     state.toolStore = new Map();
     state.live = null;
     state.liveStatus = null;
+    state.processes = [];
+    updateProcBar();
     try { localStorage.setItem('nexus.lastConv', id); } catch { /* ignore */ }
     if (astralNativeAvailable()) astralNative('configure', { visibleConversation: id }).catch(() => {});
     if (findModel(conversation.model)) {
@@ -2407,6 +2411,11 @@ function handleChatEvent(ev) {
       updateLiveStatusBar();
       break;
     }
+    case 'processes': {
+      state.processes = Array.isArray(ev.processes) ? ev.processes : [];
+      updateProcBar();
+      break;
+    }
     case 'extra': {
       // Дополнение задания принято сервером — фиксируем в истории
       const msgs = state.current?.messages;
@@ -2556,6 +2565,7 @@ async function checkRunningStream(convId) {
   try {
     const st = await api(`/api/chat/status?conversationId=${encodeURIComponent(convId)}`);
     info = st?.stream || null;
+    if (Array.isArray(st?.processes)) { state.processes = st.processes; updateProcBar(); }
   } catch { return null; }
   if (info?.active) {
     if (state.liveAttach?.convId === convId) return info;
@@ -2721,6 +2731,35 @@ function showFinalStatus(text, cls = 'done', iconId = 'check') {
   state.finalStatus = { text, cls, icon: iconId, at: Date.now() };
   updateLiveStatusBar();
 }
+
+function updateProcBar() {
+  const el = $("#proc-bar");
+  if (!el) return;
+  const now = Date.now();
+  const list = (state.processes || []).filter((p) => p.status === "running" || (p.finishedAt && now - p.finishedAt < 15000));
+  if (!list.length) {
+    el.className = "proc-bar hidden";
+    el.innerHTML = "";
+    return;
+  }
+  el.className = "proc-bar";
+  el.innerHTML = list.slice(0, 4).map((p) => {
+    const running = p.status === "running";
+    const err = p.status === "error";
+    const cls = running ? "running" : (err ? "error" : "done");
+    const ic = running ? `<span class="spin" style="display:inline-flex">${icon("loader")}</span>` : icon(err ? "alert" : "check");
+    const dur = running ? fmtElapsed(now - p.startedAt) : fmtElapsed(p.durationMs || 0);
+    const target = p.target ? `<span class="proc-target">${esc(p.target)}</span>` : "";
+    const cmd = p.command ? ` title="${esc(p.command)}"` : "";
+    return `<div class="proc-chip ${cls}"${cmd}>
+      <span class="proc-ic">${ic}</span>
+      <span class="proc-name">${esc(p.name || "Процесс")}</span>
+      ${target}
+      <span class="proc-dur">${dur}</span>
+    </div>`;
+  }).join("");
+}
+
 
 
 async function sendMessage(textOverride, { regenerate = false, cont = false } = {}) {
@@ -5601,7 +5640,7 @@ function bindEvents() {
   setInterval(() => { if (state.workUntil) updateWorkIndicator(); syncWorkStatus(); }, 30e3);
   syncWorkStatus();
   // Секундный тикер живого статуса хода («Думает · шаг 2 · 1:32»)
-  setInterval(() => { if (state.streaming || state.finalStatus) updateLiveStatusBar(); }, 1000);
+  setInterval(() => { if (state.streaming || state.finalStatus) updateLiveStatusBar(); if (state.processes?.length) updateProcBar(); }, 1000);
   // Нативные системные отступы (Android): env() в WebView отдаёт 0, поэтому
   // спрашиваем реальный insets у нативного плагина уже после загрузки страницы
   try {
