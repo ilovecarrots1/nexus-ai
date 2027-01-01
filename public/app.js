@@ -2924,6 +2924,7 @@ async function stopStreamAndWait() {
 function updateStreamingUI() {
   const btn = $('#btn-send');
   if (!btn) return;
+  document.body.classList.toggle('is-streaming', !!state.streaming);
   btn.classList.toggle('stop', state.streaming);
   btn.title = state.streaming ? 'Остановить генерацию' : 'Отправить (Enter)';
   const ic = $('#send-icon');

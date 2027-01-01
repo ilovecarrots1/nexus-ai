@@ -1670,3 +1670,628 @@ html[data-theme="light"] .msg.assistant .msg-body {
   opacity: .75;
   flex-shrink: 0;
 }
+
+/* ===== Living UI: живой интерфейс, свет и дыхание ===== */
+html[data-theme="dark"] {
+  --live-1: rgba(99, 102, 241, 0.16);
+  --live-2: rgba(56, 214, 240, 0.12);
+  --live-3: rgba(197, 143, 255, 0.12);
+  --live-glow: rgba(116, 140, 255, 0.35);
+}
+html[data-theme="light"] {
+  --live-1: rgba(79, 70, 229, 0.08);
+  --live-2: rgba(8, 145, 178, 0.07);
+  --live-3: rgba(124, 58, 237, 0.07);
+  --live-glow: rgba(79, 70, 229, 0.22);
+}
+
+/* Живой дрейфующий фон (GPU-ускоренный, без нагрузки на CPU) */
+body::before {
+  content: '';
+  position: fixed;
+  inset: -25%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 34% at 22% 24%, var(--live-1), transparent 70%),
+    radial-gradient(34% 30% at 78% 22%, var(--live-2), transparent 72%),
+    radial-gradient(40% 36% at 68% 78%, var(--live-3), transparent 72%);
+  animation: auroraDrift 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes auroraDrift {
+  0%   { transform: translate3d(-2%, -1%, 0) scale(1); }
+  50%  { transform: translate3d(2%, 2%, 0) scale(1.05); }
+  100% { transform: translate3d(-1%, 3%, 0) scale(1.02); }
+}
+
+/* Живой пульс онлайн-индикаторов (сервер и модель) */
+.model-dot.ok, .dot.ok {
+  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55);
+  animation: livePulseGreen 2.6s ease-out infinite;
+}
+@keyframes livePulseGreen {
+  0%   { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+  70%  { box-shadow: 0 0 0 6px rgba(52, 211, 153, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
+/* Плавное появление сообщений */
+.msg {
+  animation: msgSlideIn .26s cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+@keyframes msgSlideIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.99); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* Дыхание логотипа на пустом экране */
+.empty-logo {
+  background: linear-gradient(135deg, #7c8cff 0%, #38d6f0 52%, #c58fff 100%) !important;
+  color: #fff !important;
+  box-shadow: 0 12px 36px var(--live-glow), inset 0 1px 0 rgba(255,255,255,0.45) !important;
+  animation: logoFloat 5s ease-in-out infinite;
+}
+@keyframes logoFloat {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-4px); }
+}
+
+/* Живой градиент на главном логотипе в сайдбаре и аватаре */
+.brand-logo {
+  background: linear-gradient(135deg, #7c8cff 0%, #38d6f0 100%) !important;
+  color: #fff !important;
+}
+.msg.assistant .avatar {
+  background: linear-gradient(135deg, #7c8cff 0%, #a78bfa 100%);
+  color: #fff !important;
+}
+
+/* Состояние активной генерации (body.is-streaming) */
+body.is-streaming .brand-logo {
+  animation: brandGlow 1.8s ease-in-out infinite;
+}
+@keyframes brandGlow {
+  0%, 100% { box-shadow: 0 4px 14px var(--live-glow); transform: scale(1); }
+  50%      { box-shadow: 0 6px 24px rgba(56, 214, 240, 0.55); transform: scale(1.05); }
+}
+
+body.is-streaming #composer {
+  border-color: color-mix(in srgb, var(--cyan) 55%, var(--accent-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 14%, transparent), var(--glass-shadow);
+}
+
+body.is-streaming .msg.assistant:last-child .avatar {
+  animation: avatarPulse 1.6s ease-in-out infinite;
+}
+@keyframes avatarPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(124, 140, 255, 0.5); }
+  50%      { box-shadow: 0 0 0 6px rgba(124, 140, 255, 0); }
+}
+
+/* Живой «Ход работы» и текущий шаг */
+.run-trace.active .run-trace-head {
+  position: relative;
+  overflow: hidden;
+}
+.run-trace.active .run-trace-head::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.08) 50%, transparent 100%);
+  transform: translateX(-100%);
+  animation: traceShimmer 2.2s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes traceShimmer {
+  100% { transform: translateX(100%); }
+}
+
+.trace-step.live .trace-dot {
+  background: var(--cyan);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--cyan) 22%, transparent);
+  animation: dotLivePulse 1.4s ease-in-out infinite;
+}
+@keyframes dotLivePulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50%      { transform: scale(1.28); opacity: .75; }
+}
+
+/* Живые чипы процессов и статус-бар */
+.proc-chip.running {
+  border-color: color-mix(in srgb, var(--cyan) 50%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--cyan) 14%, transparent), color-mix(in srgb, var(--violet) 10%, transparent));
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--cyan) 18%, transparent);
+}
+.live-status:not(.done):not(.error):not(.aborted) {
+  border-color: color-mix(in srgb, var(--cyan) 45%, var(--glass-border));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--cyan) 16%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* Подсветка карточек на главном экране и подсказок */
+.home-card svg, .suggestion .s-ic {
+  transition: transform .2s cubic-bezier(0.2, 0.8, 0.3, 1), color .2s;
+}
+.home-card:hover svg, .suggestion:hover .s-ic {
+  transform: scale(1.12);
+}
+
+/* Кнопка отправки в обычном режиме — лёгкий живой градиент */
+#btn-send:not(.stop) {
+  background: linear-gradient(135deg, #7c8cff 0%, #38d6f0 100%);
+  color: #fff !important;
+  box-shadow: 0 6px 18px var(--live-glow), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+#btn-send:not(.stop) svg {
+  color: #fff !important;
+}
+
+/* ===== Living UI — живой, дышащий интерфейс ===== */
+body {
+  position: relative;
+}
+body::before {
+  content: '';
+  position: fixed;
+  inset: -20%;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 32% at 22% 20%, rgba(120, 145, 255, 0.10), transparent 70%),
+    radial-gradient(34% 30% at 80% 24%, rgba(56, 214, 240, 0.08), transparent 72%),
+    radial-gradient(40% 36% at 72% 82%, rgba(197, 143, 255, 0.08), transparent 72%),
+    radial-gradient(36% 32% at 18% 80%, rgba(52, 211, 153, 0.06), transparent 72%);
+  transform: translate3d(0, 0, 0);
+  animation: ambientDrift 22s ease-in-out infinite alternate;
+  transition: opacity .6s ease, filter .6s ease;
+  opacity: 0.72;
+}
+html[data-theme="light"] body::before {
+  opacity: 0.45;
+}
+body.is-streaming::before {
+  opacity: 1;
+  animation-duration: 10s;
+}
+@keyframes ambientDrift {
+  0% { transform: translate3d(-2%, -1.5%, 0) scale(1); }
+  50% { transform: translate3d(2%, 1.5%, 0) scale(1.04); }
+  100% { transform: translate3d(-1%, 2%, 0) scale(1.02); }
+}
+
+#app {
+  position: relative;
+  z-index: 1;
+}
+
+/* Живые статусные точки (сервер, модель) */
+.model-dot.ok,
+.server-pill .dot.ok {
+  position: relative;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--green) 65%, transparent);
+}
+.model-dot.ok::after,
+.server-pill .dot.ok::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--green);
+  opacity: 0;
+  animation: statusPulse 2.8s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+@keyframes statusPulse {
+  0% { transform: scale(0.7); opacity: 0.65; }
+  70% { transform: scale(1.9); opacity: 0; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+/* Живой логотип на пустом экране и в сайдбаре */
+.empty-logo {
+  position: relative;
+  animation: logoFloat 5.5s ease-in-out infinite;
+}
+.empty-logo::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  border-radius: 24px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.22), transparent 70%);
+  z-index: -1;
+  opacity: 0.55;
+  animation: logoGlow 4s ease-in-out infinite alternate;
+}
+@keyframes logoFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+@keyframes logoGlow {
+  0% { transform: scale(0.95); opacity: 0.35; }
+  100% { transform: scale(1.12); opacity: 0.75; }
+}
+
+/* Поочерёдное появление карточек на пустом экране */
+.empty-inner h1 { animation: msgSlideIn .45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.empty-sub { animation: msgSlideIn .5s .06s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.suggestions .suggestion { animation: msgSlideIn .45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.suggestions .suggestion:nth-child(1) { animation-delay: .08s; }
+.suggestions .suggestion:nth-child(2) { animation-delay: .13s; }
+.suggestions .suggestion:nth-child(3) { animation-delay: .18s; }
+.suggestions .suggestion:nth-child(4) { animation-delay: .23s; }
+.prompt-file-row { animation: msgSlideIn .5s .26s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+/* Плавное появление сообщений и шагов */
+.msg {
+  animation: msgSlideIn .28s cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+@keyframes msgSlideIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.988); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* Живой отклик во время стриминга */
+body.is-streaming #composer {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 12%, transparent), var(--glass-shadow);
+}
+body.is-streaming .brand-logo {
+  animation: brandBreath 2s ease-in-out infinite;
+}
+@keyframes brandBreath {
+  0%, 100% { transform: scale(1); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32); }
+  50% { transform: scale(1.06); box-shadow: 0 0 20px rgba(130, 160, 255, 0.45); }
+}
+
+#btn-send.stop {
+  animation: stopPulse 1.6s ease-in-out infinite;
+}
+@keyframes stopPulse {
+  0%, 100% { box-shadow: 0 4px 14px rgba(251, 123, 123, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35); }
+  50% { box-shadow: 0 0 22px rgba(251, 123, 123, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.5); }
+}
+
+/* Живая точка текущего шага в «Ход работы» */
+.trace-step.live .trace-dot {
+  position: relative;
+}
+.trace-step.live .trace-dot::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  animation: statusPulse 1.5s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+.run-trace.active {
+  animation: traceGlow 2.2s ease-in-out infinite alternate;
+}
+@keyframes traceGlow {
+  from { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+  to { box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 22%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+}
+
+/* Живые чипы процессов */
+.proc-chip {
+  animation: msgSlideIn .22s cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+.proc-chip.running {
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* Карточки в сайдбаре и подсказки: мягкий свет при наведении */
+.home-card, .suggestion, .prompt-file-btn {
+  transition: transform .2s cubic-bezier(0.2, 0.85, 0.3, 1), border-color .2s, background-color .2s, box-shadow .24s;
+}
+.home-card:hover, .suggestion:hover {
+  transform: translateY(-2px);
+}
+.home-card:active, .suggestion:active, .prompt-file-btn:active {
+  transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::before,
+  .model-dot.ok::after,
+  .server-pill .dot.ok::after,
+  .empty-logo,
+  .empty-logo::after,
+  .empty-inner h1,
+  .empty-sub,
+  .suggestions .suggestion,
+  .prompt-file-row,
+  .msg,
+  body.is-streaming .brand-logo,
+  #btn-send.stop,
+  .trace-step.live .trace-dot::after,
+  .run-trace.active,
+  .proc-chip {
+    animation: none !important;
+  }
+}
+
+/* ===== Living UI — живой интерфейс и микровзаимодействия ===== */
+@keyframes auroraDrift {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: .75; }
+  33% { transform: translate3d(2%, -2%, 0) scale(1.04); opacity: .95; }
+  66% { transform: translate3d(-2%, 2%, 0) scale(0.98); opacity: .82; }
+}
+@keyframes streamGlow {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), 0 10px 30px rgba(0, 0, 0, 0.28); }
+  50% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--cyan) 38%, transparent), 0 12px 36px color-mix(in srgb, var(--accent) 16%, rgba(0, 0, 0, 0.3)); }
+}
+@keyframes logoBreathe {
+  0%, 100% { transform: translateY(0) scale(1); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+  50% { transform: translateY(-2px) scale(1.03); box-shadow: 0 16px 40px color-mix(in srgb, var(--cyan) 18%, rgba(0, 0, 0, 0.34)), inset 0 1px 0 rgba(255, 255, 255, 0.6); }
+}
+@keyframes pulseRing {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 55%, transparent); }
+  70% { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@keyframes traceShimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+@keyframes msgEnter {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Живой дышащий фон */
+body::before {
+  content: '';
+  position: fixed;
+  inset: -12%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 32% at 18% 16%, color-mix(in srgb, var(--cyan) 9%, transparent), transparent 70%),
+    radial-gradient(36% 32% at 84% 18%, color-mix(in srgb, var(--violet) 8%, transparent), transparent 72%),
+    radial-gradient(42% 36% at 72% 84%, color-mix(in srgb, var(--green) 6%, transparent), transparent 72%);
+  animation: auroraDrift 18s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+html[data-theme="light"] body::before {
+  opacity: .55;
+}
+body.is-streaming::before {
+  animation-duration: 7s;
+  filter: saturate(1.25);
+}
+
+/* Плавное появление сообщений */
+.msg {
+  animation: msgEnter .24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Живой статус сервера */
+.dot.ok, .model-dot.ok {
+  animation: pulseRing 2.6s ease-out infinite;
+}
+
+/* Живой логотип на пустом экране и поочерёдное появление подсказок */
+.empty-logo {
+  animation: logoBreathe 4.5s ease-in-out infinite;
+}
+.suggestions .suggestion {
+  animation: msgEnter .32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.suggestions .suggestion:nth-child(1) { animation-delay: .04s; }
+.suggestions .suggestion:nth-child(2) { animation-delay: .09s; }
+.suggestions .suggestion:nth-child(3) { animation-delay: .14s; }
+.suggestions .suggestion:nth-child(4) { animation-delay: .19s; }
+
+/* Живой отклик при стриминге */
+body.is-streaming #composer {
+  animation: streamGlow 2.2s ease-in-out infinite;
+}
+body.is-streaming #topbar {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--glass-border));
+}
+body.is-streaming .msg:last-child .avatar {
+  animation: logoBreathe 1.8s ease-in-out infinite;
+}
+
+/* Живой индикатор активного хода работы и процессов */
+.run-trace.active {
+  background:
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 8%, transparent), transparent) 0 0 / 200% 100%,
+    color-mix(in srgb, var(--bg-elev-2) 85%, transparent);
+  animation: traceShimmer 2.8s linear infinite;
+}
+.proc-chip.running {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent), 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+
+/* Тактильный отклик на нажатие для всех интерактивных карточек */
+.run-trace-head, .home-card, .prompt-file-btn, .chip, .model-picker, .topbar-title {
+  transition: transform .16s cubic-bezier(0.2, 0.8, 0.3, 1), background-color .16s, border-color .16s, box-shadow .2s;
+}
+.run-trace-head:active, .home-card:active, .prompt-file-btn:active, .chip:active, .model-picker:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::before, .empty-logo, .dot.ok, .model-dot.ok,
+  body.is-streaming #composer, body.is-streaming .msg:last-child .avatar,
+  .run-trace.active, .suggestions .suggestion, .msg {
+    animation: none !important;
+  }
+}
+
+/* ===== Живой интерфейс (Living UI) ===== */
+html[data-theme="dark"] {
+  --bg: #0b0d14;
+  --accent: #8b9cff;
+  --accent-2: #38d6f0;
+  --accent-grad: linear-gradient(135deg, #7c8cff 0%, #5b6cff 48%, #38bdf8 100%);
+  --accent-soft: rgba(124, 140, 255, 0.16);
+  --accent-border: rgba(139, 156, 255, 0.45);
+  --user-bubble: linear-gradient(145deg, rgba(124, 140, 255, 0.22), rgba(56, 189, 248, 0.12));
+  --glass-bg: rgba(18, 21, 32, 0.86);
+  --glass-bg-grad: linear-gradient(165deg, rgba(24, 28, 42, 0.92), rgba(14, 17, 26, 0.95));
+  --glass-border: rgba(165, 180, 255, 0.14);
+  --aurora:
+    radial-gradient(48% 40% at 14% 10%, rgba(124, 140, 255, 0.16), transparent 70%),
+    radial-gradient(42% 36% at 88% 14%, rgba(56, 189, 248, 0.13), transparent 72%),
+    radial-gradient(46% 42% at 82% 88%, rgba(168, 85, 247, 0.12), transparent 72%),
+    radial-gradient(40% 34% at 12% 90%, rgba(52, 211, 153, 0.08), transparent 72%);
+  --main-veil: linear-gradient(180deg, rgba(11, 13, 20, 0.12), rgba(11, 13, 20, 0.36));
+}
+
+html[data-theme="light"] {
+  --bg: #f3f5fb;
+  --accent: #4f46e5;
+  --accent-2: #0284c7;
+  --accent-grad: linear-gradient(135deg, #6366f1 0%, #4f46e5 52%, #0ea5e9 100%);
+  --accent-soft: rgba(99, 102, 241, 0.12);
+  --accent-border: rgba(79, 70, 229, 0.36);
+  --user-bubble: linear-gradient(145deg, rgba(99, 102, 241, 0.14), rgba(14, 165, 233, 0.09));
+  --glass-bg: rgba(255, 255, 255, 0.88);
+  --glass-bg-grad: linear-gradient(165deg, rgba(255, 255, 255, 0.95), rgba(244, 247, 255, 0.92));
+  --glass-border: rgba(79, 70, 229, 0.12);
+  --aurora:
+    radial-gradient(48% 40% at 14% 10%, rgba(99, 102, 241, 0.13), transparent 70%),
+    radial-gradient(42% 36% at 88% 14%, rgba(14, 165, 233, 0.11), transparent 72%),
+    radial-gradient(46% 42% at 82% 88%, rgba(168, 85, 247, 0.09), transparent 72%),
+    radial-gradient(40% 34% at 12% 90%, rgba(16, 185, 129, 0.07), transparent 72%);
+  --main-veil: linear-gradient(180deg, rgba(243, 245, 251, 0.15), rgba(243, 245, 251, 0.42));
+}
+
+/* В тёмной теме на цветном градиенте текст снова белый */
+html[data-theme="dark"] .btn.primary,
+html[data-theme="dark"] .seg button.active,
+html[data-theme="dark"] .new-chat-btn,
+html[data-theme="dark"] .brand-logo,
+html[data-theme="dark"] .empty-logo,
+html[data-theme="dark"] .avatar,
+html[data-theme="dark"] #btn-send,
+html[data-theme="dark"] .btn.primary svg,
+html[data-theme="dark"] .new-chat-btn svg,
+html[data-theme="dark"] #btn-send svg {
+  color: #ffffff;
+}
+
+/* Живой дышащий фон */
+body {
+  position: relative;
+}
+body::before {
+  content: '';
+  position: fixed;
+  inset: -12%;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--aurora);
+  animation: auroraDrift 18s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+body.is-streaming::before {
+  animation-duration: 7s;
+  filter: saturate(1.25);
+}
+@keyframes auroraDrift {
+  0%   { transform: translate3d(-1.5%, -1%, 0) scale(1); opacity: .9; }
+  50%  { transform: translate3d(1.5%, 1.2%, 0) scale(1.04); opacity: 1; }
+  100% { transform: translate3d(-0.8%, 1.6%, 0) scale(1.02); opacity: .92; }
+}
+
+/* Живые логотипы, аватары и индикаторы */
+.brand-logo, .empty-logo, .avatar {
+  box-shadow: 0 6px 22px rgba(99, 102, 241, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+}
+.empty-logo {
+  animation: logoFloat 4.2s ease-in-out infinite;
+}
+@keyframes logoFloat {
+  0%, 100% { transform: translateY(0); box-shadow: 0 12px 34px rgba(99, 102, 241, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.45); }
+  50% { transform: translateY(-5px); box-shadow: 0 18px 42px rgba(56, 189, 248, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.55); }
+}
+.empty-inner h1 {
+  background: linear-gradient(135deg, var(--text) 20%, var(--accent) 70%, var(--accent-2) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.dot.ok, .model-dot.ok {
+  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55);
+  animation: statusPulse 2.4s ease-out infinite;
+}
+@keyframes statusPulse {
+  0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(52, 211, 153, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
+/* Плавное появление сообщений и живой ответ */
+.msg {
+  animation: msgSlideIn .24s cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+@keyframes msgSlideIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.988); }
+  to { opacity: 1; transform: none; }
+}
+.bubble {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--glass-border));
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+body.is-streaming .msg.assistant:last-child .avatar {
+  animation: avatarPulse 1.8s ease-in-out infinite;
+}
+body.is-streaming .msg.assistant:last-child .msg-body {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--glass-border));
+  box-shadow: 0 10px 30px rgba(99, 102, 241, 0.14), var(--glass-shadow-sm);
+}
+@keyframes avatarPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(124, 140, 255, 0.45), 0 4px 14px rgba(99, 102, 241, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0), 0 6px 20px rgba(56, 189, 248, 0.48); }
+}
+
+/* Живой композер */
+#composer {
+  transition: border-color .22s, box-shadow .25s, transform .2s;
+}
+#composer:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft), 0 14px 36px rgba(79, 70, 229, 0.18), var(--glass-shadow);
+}
+body.is-streaming #composer {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--accent-2));
+  box-shadow: 0 0 0 2px rgba(124, 140, 255, 0.22), 0 12px 32px rgba(56, 189, 248, 0.16), var(--glass-shadow);
+}
+#btn-send {
+  box-shadow: 0 6px 20px rgba(99, 102, 241, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+#btn-send:not(:disabled):hover {
+  transform: translateY(-1px) scale(1.04);
+  box-shadow: 0 8px 24px rgba(56, 189, 248, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+
+/* Карточки и активные элементы */
+.suggestion:hover, .home-card:hover {
+  border-color: var(--accent-border);
+  box-shadow: 0 12px 28px rgba(79, 70, 229, 0.16), inset 0 1px 0 var(--specular);
+}
+.conv-item.active {
+  background: linear-gradient(135deg, rgba(124, 140, 255, 0.16), rgba(56, 189, 248, 0.08));
+  border-color: var(--accent-border);
+}
+.trace-step.live .trace-dot {
+  animation: traceDotPulse 1.4s ease-in-out infinite;
+}
+@keyframes traceDotPulse {
+  0%, 100% { box-shadow: 0 0 0 3px var(--accent-soft); transform: scale(1); }
+  50% { box-shadow: 0 0 0 7px rgba(124, 140, 255, 0); transform: scale(1.18); }
+}
+.proc-chip.running {
+  box-shadow: 0 4px 14px rgba(99, 102, 241, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body::before, .empty-logo, .dot.ok, .model-dot.ok, .msg,
+  body.is-streaming .msg.assistant:last-child .avatar,
+  .trace-step.live .trace-dot {
+    animation: none !important;
+  }
+}
