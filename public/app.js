@@ -145,6 +145,12 @@ async function astralNative(method, options = {}) {
   if (cap.Plugins?.AstralNative?.[method]) return cap.Plugins.AstralNative[method](options);
   throw new Error('Нативный модуль Astral недоступен в этой сборке приложения');
 }
+function haptic(type = "light") {
+  try {
+    if (astralNativeAvailable()) { astralNative("haptic", { type }).catch(() => {}); return; }
+    if (navigator.vibrate) navigator.vibrate(type === "heavy" ? 25 : type === "medium" ? 15 : 8);
+  } catch { /* ignore */ }
+}
 function getBridgeEnabled() {
   try { return localStorage.getItem('nexus.bridgeEnabled') !== '0'; } catch { return true; }
 }
@@ -754,6 +760,7 @@ function setTheme(theme, { silent = false } = {}) {
   if (!silent) toast(next === 'light' ? 'Светлая тема' : 'Тёмная тема', 'ok', 1500);
 }
 function toggleTheme() {
+  haptic('light');
   setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
 }
 
@@ -2433,6 +2440,7 @@ function handleChatEvent(ev) {
     case 'idle':
       break;
     case 'error':
+      haptic('error');
       showFinalStatus('Ошибка: ' + (ev.message || 'неизвестная').slice(0, 90), 'error', 'alert');
       toast('Ошибка: ' + (ev.message || 'неизвестная'), 'err', 7000);
       break;
@@ -2440,6 +2448,7 @@ function handleChatEvent(ev) {
       showFinalStatus('Остановлено', 'aborted', 'x');
       break;
     case 'done': {
+      haptic('success');
       const steps = (state.live?.segments?.length || 0) + 1;
       const dur = state.turnStartedAt ? fmtElapsed(Date.now() - state.turnStartedAt) : '';
       showFinalStatus(`Готово · ${steps} ${steps === 1 ? 'шаг' : 'шага'}${dur ? ' · ' + dur : ''}`);
@@ -2763,6 +2772,7 @@ function updateProcBar() {
 
 
 async function sendMessage(textOverride, { regenerate = false, cont = false } = {}) {
+  haptic('light');
   // Во время работы можно ДОПОЛНЯТЬ задание, не прерывая ход (как в OpenCode)
   if (state.streaming) {
     if (!regenerate && !cont) return sendSteer(textOverride);
@@ -2901,6 +2911,7 @@ async function sendMessage(textOverride, { regenerate = false, cont = false } = 
 
 function stopStream() {
   if (!state.streaming) return;
+  haptic('medium');
   state.abortRequested = true;
   const id = state.current?.id;
   try { state.abortController?.abort(); } catch { /* ignore */ }
@@ -2955,6 +2966,7 @@ function showNextApproval() {
     closeApprovalModal();
     return;
   }
+  haptic('medium');
   state.activeApproval = ev;
   renderApprovalModal(ev);
 }
@@ -5394,6 +5406,7 @@ function toggleReasoning(btn) {
 }
 
 function toggleRunTrace(el) {
+  haptic('light');
   const key = el.dataset.runKey;
   if (!key) return;
   if (state.ui.openRuns.has(key)) state.ui.openRuns.delete(key);
@@ -5423,7 +5436,7 @@ async function handleAction(action, el, e) {
   switch (action) {
     case 'copy-code': {
       const item = state.codeStore.get(el.dataset.codeId);
-      if (item) { await copyText(item.code, 'Код скопирован'); el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200); }
+      if (item) { haptic('light'); await copyText(item.code, 'Код скопирован'); el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200); }
       break;
     }
     case 'preview-code': openPreview(el.dataset.codeId); break;
@@ -5440,7 +5453,7 @@ async function handleAction(action, el, e) {
     case 'zoom-image': { const img = el.closest('img'); if (img) openImageModal(img.src); break; }
     case 'copy-msg': {
       const m = state.current?.messages?.[Number(el.dataset.index)];
-      if (m) { el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200); await copyText(m.content || '', 'Сообщение скопировано'); }
+      if (m) { haptic('light'); el.classList.add('copied'); setTimeout(() => el.classList.remove('copied'), 1200); await copyText(m.content || '', 'Сообщение скопировано'); }
       break;
     }
     case 'edit-msg': editUserMessage(Number(el.dataset.index)); break;

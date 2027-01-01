@@ -5,6 +5,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -199,6 +202,34 @@ public class AstralNativePlugin extends Plugin {
         String id = AstralBridgeService.takePendingConversation(getContext());
         JSObject res = new JSObject();
         res.put("conversationId", id == null ? "" : id);
+        call.resolve(res);
+    }
+
+
+    @PluginMethod
+    public void haptic(PluginCall call) {
+        String type = call.getString("type", "light");
+        try {
+            Context ctx = getContext();
+            Vibrator v = null;
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) v = vm.getDefaultVibrator();
+            } else {
+                v = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (v != null && v.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    int ms = "heavy".equals(type) ? 28 : "medium".equals(type) ? 16 : "success".equals(type) ? 18 : "error".equals(type) ? 35 : 9;
+                    int amp = "heavy".equals(type) ? 210 : "medium".equals(type) ? 140 : "success".equals(type) ? 160 : "error".equals(type) ? 230 : 85;
+                    v.vibrate(VibrationEffect.createOneShot(ms, amp));
+                } else {
+                    v.vibrate(12);
+                }
+            }
+        } catch (Exception ignored) {}
+        JSObject res = new JSObject();
+        res.put("ok", true);
         call.resolve(res);
     }
 

@@ -3,6 +3,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { WebSocketServer } from 'ws';
 import { loadConfig, getConfig, saveConfig, PLUGINS_DIR, WORKSPACE_DIR, DATA_DIR } from './config.js';
 import { PluginManager } from './plugins.js';
@@ -54,6 +55,20 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
+// Лог обращений клиентов (в т.ч. через туннели): видно, доходят ли запросы с телефона.
+app.use((req, res, next) => {
+  const started = Date.now();
+  res.on('finish', () => {
+    try {
+      const ua = String(req.headers['user-agent'] || '-').slice(0, 160);
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '-').slice(0, 100);
+      const pathOnly = String(req.originalUrl || '').split('?')[0].slice(0, 160);
+      const line = `${new Date().toISOString()} ${req.method} ${pathOnly} ${res.statusCode} ${Date.now() - started}ms host=${host} ip=${req.socket?.remoteAddress || '-'} ua="${ua.replace(/"/g, "'")}"\n`;
+      fs.appendFile('/var/log/astral-access.log', line, () => {});
+    } catch { /* ignore */ }
+  });
+  next();
+});
 app.use(express.json({ limit: '30mb' }));
 // Запрещаем управляющие символы (включая U+0000) во всех входящих JSON-данных:
 // сохранённая память, настройки, сообщения и результаты инструментов не должны
@@ -64,6 +79,10 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// Подписка на VPN-профили (отдаётся и через публичный туннель, чтобы её можно было
+// обновить без VPN и без прямого IP сервера).
+app.use('/sub', express.static('/var/www/sub', { index: 'index' }));
 
 // Авторизация для API (кроме health) и WebSocket
 app.use('/api', (req, res, next) => {
